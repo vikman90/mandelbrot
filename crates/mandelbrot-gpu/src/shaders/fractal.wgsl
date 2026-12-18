@@ -181,6 +181,16 @@ fn eval_f32(px: f32, py: f32) -> f32 {
 
     var zr2 = zr * zr;
     var zi2 = zi * zi;
+
+    // Brent's power-of-2 cycle detection for Mandelbrot and Julia interiors (Fatou basins / bulbs).
+    // Disabled for Burning Ship to avoid false hits in chaotic non-holomorphic f32 orbits.
+    var old_zr = zr;
+    var old_zi = zi;
+    var period = 0u;
+    var next_period = 16u;
+    let check_period = u.max_iter >= 64u && u.fractal_kind != 2u;
+    let tol = 1e-6;
+
     for (var iter = 0u; iter < u.max_iter; iter = iter + 1u) {
         let mag_sq = zr2 + zi2;
         if (mag_sq > u.escape_sq) {
@@ -195,6 +205,18 @@ fn eval_f32(px: f32, py: f32) -> f32 {
         }
         zr = nr;
         zi = ni;
+        if (check_period) {
+            if (abs(zr - old_zr) < tol && abs(zi - old_zi) < tol) {
+                return -1.0;
+            }
+            period = period + 1u;
+            if (period >= next_period) {
+                old_zr = zr;
+                old_zi = zi;
+                period = 0u;
+                next_period = next_period * 2u;
+            }
+        }
         zr2 = zr * zr;
         zi2 = zi * zi;
     }

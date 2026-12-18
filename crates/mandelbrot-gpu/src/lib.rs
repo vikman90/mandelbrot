@@ -716,4 +716,60 @@ mod tests {
             "GPU df64 deep zoom diverged from CPU f64 (diff={diff_df64:.2}, f32={diff_f32:.2})"
         );
     }
+
+    #[test]
+    fn gpu_matches_cpu_on_julia_interior() {
+        let Ok(gpu) = GpuHeadlessEngine::new(GpuBackendPreference::Auto, GpuPrecisionMode::F32)
+        else {
+            eprintln!("No GPU adapter available; skipping Julia interior GPU test");
+            return;
+        };
+        let cpu = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+        let rabbit = find_bookmark("julia-rabbit").expect("julia-rabbit bookmark");
+
+        // Overview check (exercises both exterior filaments and interior Fatou basins).
+        let overview = RenderRequest {
+            viewport: rabbit.to_viewport(256, 144),
+            params: FractalParams {
+                max_iterations: 512,
+                adaptive_iterations: false,
+                ..rabbit.to_params()
+            },
+            palette: rabbit.palette,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let cpu_ov = cpu.render(&overview);
+        let gpu_ov = gpu.render(&overview);
+        let diff_ov = mean_abs_rgb_diff(&cpu_ov.rgba, &gpu_ov.rgba);
+        eprintln!("Julia rabbit overview GPU f32 mean RGB diff vs CPU f64: {diff_ov:.2}");
+        assert!(
+            diff_ov < 4.0,
+            "GPU f32 Julia overview diverged from CPU f64: {diff_ov:.2}"
+        );
+
+        // Zoomed black-hole check (mostly attracting period-3 interior basin).
+        let zoomed = RenderRequest {
+            viewport: Viewport::new(0.0, 0.0, 2e-4, 256, 144),
+            params: FractalParams {
+                kind: FractalKind::Julia,
+                julia_c: rabbit.julia_c,
+                max_iterations: 1024,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                escape_radius: 16.0,
+            },
+            palette: rabbit.palette,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let cpu_z = cpu.render(&zoomed);
+        let gpu_z = gpu.render(&zoomed);
+        let diff_z = mean_abs_rgb_diff(&cpu_z.rgba, &gpu_z.rgba);
+        eprintln!("Julia rabbit zoomed interior GPU f32 mean RGB diff vs CPU f64: {diff_z:.2}");
+        assert!(
+            diff_z < 4.0,
+            "GPU f32 Julia interior diverged from CPU f64: {diff_z:.2}"
+        );
+    }
 }
