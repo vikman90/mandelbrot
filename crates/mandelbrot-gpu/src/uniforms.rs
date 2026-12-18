@@ -39,12 +39,12 @@ pub struct FractalUniforms {
 
     pub smooth_coloring: u32,
     pub use_df64: u32,
-    pub _pad0: u32,
+    /// Runtime `0u` bitmask XORed via `bitcast` in `df_barrier` to prevent fast-math folding.
+    pub zero_bits: u32,
     pub _pad1: u32,
 
     pub palette_density: f32,
-    /// Runtime `1.0` multiplier used to prevent shader compilers from folding `two_sum`.
-    pub one: f32,
+    pub _pad_f0: f32,
     pub _pad2: f32,
     pub _pad3: f32,
 
@@ -85,10 +85,10 @@ impl FractalUniforms {
             fractal_kind: kind,
             smooth_coloring: u32::from(req.params.smooth_coloring),
             use_df64: u32::from(use_df64),
-            _pad0: 0,
+            zero_bits: 0,
             _pad1: 0,
             palette_density: req.palette_density,
-            one: 1.0,
+            _pad_f0: 0.0,
             _pad2: 0.0,
             _pad3: 0.0,
             interior_color: lut.interior_color_f32(),

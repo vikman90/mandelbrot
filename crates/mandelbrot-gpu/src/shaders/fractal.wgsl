@@ -21,11 +21,11 @@ struct Uniforms {
 
     smooth_coloring: u32,
     use_df64: u32,
-    _pad0: u32,
+    zero_bits: u32,
     _pad1: u32,
 
     palette_density: f32,
-    one: f32,
+    _pad_f0: f32,
     _pad2: f32,
     _pad3: f32,
 
@@ -54,31 +54,40 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOut {
 }
 
 // --- Emulated double-float (df64 = hi + lo) arithmetic ---
-// `u.one` (= 1.0) acts as an opaque barrier against aggressive algebraic folding
-// in FXC/DXC/SPIR-V/GLSL optimizers that would otherwise collapse `(a + b) - a` to `b`.
+// Opaque IEEE-754 rounding barrier.
+// Multiplying by a runtime uniform `1.0` is linear, so Metal fast-math and LLVM
+// `reassoc`/`contract` passes (e.g. Mesa llvmpipe) can still distribute and cancel
+// Dekker/Knuth `two_sum` and Veltkamp `split`, collapsing df64 to f32.
+// Bitwise XOR with a runtime uniform `0u` forces materialization of the exact 32-bit
+// IEEE-754 bit pattern and is algebraically opaque to every shader compiler.
+fn df_barrier(x: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(x) ^ u.zero_bits);
+}
 
 fn df_from_f32(a: f32) -> vec2<f32> {
     return vec2<f32>(a, 0.0);
 }
 
 fn df_quick_two_sum(a: f32, b: f32) -> vec2<f32> {
-    let s = (a + b) * u.one;
-    let e = b - ((s - a) * u.one);
+    let s = df_barrier(a + b);
+    let v = df_barrier(s - a);
+    let e = df_barrier(b - v);
     return vec2<f32>(s, e);
 }
 
 fn df_two_sum(a: f32, b: f32) -> vec2<f32> {
-    let s = (a + b) * u.one;
-    let v = (s - a) * u.one;
-    let e = ((a - ((s - v) * u.one)) + (b - v)) * u.one;
+    let s = df_barrier(a + b);
+    let v = df_barrier(s - a);
+    let sv = df_barrier(s - v);
+    let e = df_barrier(df_barrier(a - sv) + df_barrier(b - v));
     return vec2<f32>(s, e);
 }
 
 fn df_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let s = df_two_sum(a.x, b.x);
     let t = df_two_sum(a.y, b.y);
-    let c = df_two_sum(s.x, s.y + t.x);
-    return df_quick_two_sum(c.x, c.y + t.y);
+    let c = df_two_sum(s.x, df_barrier(s.y + t.x));
+    return df_quick_two_sum(c.x, df_barrier(c.y + t.y));
 }
 
 fn df_sub(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -87,7 +96,7 @@ fn df_sub(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 
 fn df_add_fast(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let s = df_two_sum(a.x, b.x);
-    return df_quick_two_sum(s.x, s.y + a.y + b.y);
+    return df_quick_two_sum(s.x, df_barrier(s.y + df_barrier(a.y + b.y)));
 }
 
 fn df_sub_fast(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -95,40 +104,50 @@ fn df_sub_fast(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 }
 
 fn df_split(a: f32) -> vec2<f32> {
-    let c = (4097.0 * a) * u.one;
-    let a_big = (c - a) * u.one;
-    let a_hi = (c - a_big) * u.one;
-    let a_lo = (a - a_hi) * u.one;
+    let c = df_barrier(4097.0 * a);
+    let a_big = df_barrier(c - a);
+    let a_hi = df_barrier(c - a_big);
+    let a_lo = df_barrier(a - a_hi);
     return vec2<f32>(a_hi, a_lo);
 }
 
 fn df_two_prod(a: f32, b: f32) -> vec2<f32> {
-    let p = (a * b) * u.one;
+    let p = df_barrier(a * b);
     let sa = df_split(a);
     let sb = df_split(b);
-    let err = (((((sa.x * sb.x - p) * u.one) + sa.x * sb.y) * u.one + sa.y * sb.x) * u.one + sa.y * sb.y) * u.one;
+    let t1 = df_barrier(df_barrier(sa.x * sb.x) - p);
+    let t2 = df_barrier(t1 + df_barrier(sa.x * sb.y));
+    let t3 = df_barrier(t2 + df_barrier(sa.y * sb.x));
+    let err = df_barrier(t3 + df_barrier(sa.y * sb.y));
     return vec2<f32>(p, err);
 }
 
 fn df_mul_presplit(a: vec2<f32>, sa: vec2<f32>, b: vec2<f32>, sb: vec2<f32>) -> vec2<f32> {
-    let p = (a.x * b.x) * u.one;
-    let err = (((((sa.x * sb.x - p) * u.one) + sa.x * sb.y) * u.one + sa.y * sb.x) * u.one + sa.y * sb.y) * u.one;
-    let e = err + (a.x * b.y + a.y * b.x);
+    let p = df_barrier(a.x * b.x);
+    let t1 = df_barrier(df_barrier(sa.x * sb.x) - p);
+    let t2 = df_barrier(t1 + df_barrier(sa.x * sb.y));
+    let t3 = df_barrier(t2 + df_barrier(sa.y * sb.x));
+    let err = df_barrier(t3 + df_barrier(sa.y * sb.y));
+    let cross = df_barrier(df_barrier(a.x * b.y) + df_barrier(a.y * b.x));
+    let e = df_barrier(err + cross);
     return df_quick_two_sum(p, e);
 }
 
 fn df_sqr_presplit(a: vec2<f32>, sa: vec2<f32>) -> vec2<f32> {
-    let p = (a.x * a.x) * u.one;
-    let xy = sa.x * sa.y;
-    let err = ((((sa.x * sa.x - p) * u.one) + (xy + xy)) * u.one + sa.y * sa.y) * u.one;
-    let axay = a.x * a.y;
-    let e = err + (axay + axay);
+    let p = df_barrier(a.x * a.x);
+    let xy = df_barrier(sa.x * sa.y);
+    let t1 = df_barrier(df_barrier(sa.x * sa.x) - p);
+    let t2 = df_barrier(t1 + df_barrier(xy + xy));
+    let err = df_barrier(t2 + df_barrier(sa.y * sa.y));
+    let axay = df_barrier(a.x * a.y);
+    let e = df_barrier(err + df_barrier(axay + axay));
     return df_quick_two_sum(p, e);
 }
 
 fn df_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let p = df_two_prod(a.x, b.x);
-    let e = p.y + (a.x * b.y + a.y * b.x);
+    let cross = df_barrier(df_barrier(a.x * b.y) + df_barrier(a.y * b.x));
+    let e = df_barrier(p.y + cross);
     return df_quick_two_sum(p.x, e);
 }
 
