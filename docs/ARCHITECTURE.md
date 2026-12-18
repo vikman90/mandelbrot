@@ -1,0 +1,47 @@
+# Architecture Overview
+
+Mandelbrot Explorer v2 separates fractal mathematics, GPU execution, headless automation, and desktop UI into four focused Rust crates.
+
+## Crate Dependency Graph
+
+```mermaid
+flowchart LR
+    Core["mandelbrot-core<br/>(Pure Rust: Math, Palettes, CPU Scalar/Rayon/AVX2)"]
+    Gpu["mandelbrot-gpu<br/>(wgpu WGSL: DX12 / Vulkan / Metal / OpenGL)"]
+    Cli["mandelbrot-cli<br/>(Headless Render & Benchmarks)"]
+    Gui["mandelbrot-gui<br/>(eframe/egui + Zero-Copy wgpu)"]
+
+    Gpu --> Core
+    Cli --> Core
+    Cli --> Gpu
+    Gui --> Core
+    Gui --> Gpu
+```
+
+## Key Design Decisions
+
+### 1. Backend-Agnostic `FractalEngine` Trait
+Every compute implementation satisfies `mandelbrot_core::FractalEngine`, taking a `RenderRequest` and returning a `RenderOutput` (packed RGBA8 buffer + `RenderStats`). This cleanly isolates rendering logic so future engines—most notably **Perturbation Theory** with arbitrary-precision reference orbits and glitch-free rebasing—drop directly into both CLI and GUI without UI changes.
+
+### 2. CPU Optimization Evolution (v1.0 → v2.0)
+The original 2014 renderer iterated column-by-column and called `QImage::setPixel(x, y, color)` per pixel, causing cache thrashing and false sharing. In v2:
+- **Row-major contiguous buffers**: `smooth_iters: Vec<f32>` is partitioned into disjoint rows across Rayon worker threads with zero atomic contention.
+- **Two-pass telemetry**: Escape-time evaluation and palette lookup run as separate timed passes, reporting exact `compute_ms` and `color_ms`.
+- **Early exits**: Analytical Mandelbrot cardioid & period-2 bulb skipping plus Brent's power-of-2 periodicity detection (`tol = 1e-13`).
+- **Explicit AVX2 + FMA SIMD**: `mandelbrot-core/src/cpu/simd.rs` evaluates 4 horizontal `f64` pixels per `__m256d` register, using `_mm256_blendv_pd` to freeze escaped lanes and terminating as soon as all 4 lanes escape. Runtime feature detection safely falls back to Rayon scalar on CPUs without AVX2+FMA.
+
+### 3. Portable GPU Backend (`wgpu` + WGSL)
+`mandelbrot-gpu` uses a **fullscreen triangle fragment shader** (`shaders/fractal.wgsl`) rather than requiring compute shaders. This guarantees broad compatibility with:
+- **DirectX 12** (Windows, including older Intel HD 5000 FL 11_1 and NVIDIA RTX)
+- **Vulkan** (Linux / Windows)
+- **Metal** (macOS)
+- **OpenGL** (`--gpu-backend gl`, useful for legacy integrated GPUs and VMs)
+
+#### Emulated Double-Float (`df64`) Precision
+Consumer GPUs (both integrated Intel HD and GeForce RTX) either lack or heavily throttle native `f64` throughput. The shader splits each `f64` coordinate into a `(hi, lo)` pair of `f32` values (~48 bits of mantissa, reaching `scale ≈ 1e-13`) using Dekker/Knuth `two_sum` and **Veltkamp's exact `4097.0` (`2^12 + 1`) `f32` split** for `two_prod` (avoiding drivers that lower WGSL `fma` to non-fused `mad`). A runtime uniform `one = 1.0` guards `two_sum` and `df_split` against algebraic folding by FXC/DXC/SPIR-V/GLSL optimizers.
+
+### 4. Zero-Copy GUI Presentation & Profiling
+In `mandelbrot-gui`:
+- **GPU mode**: Renders directly into an offscreen `wgpu::Texture` registered with `egui_wgpu::Renderer` via `register_native_texture`, completely avoiding CPU readback.
+- **CPU mode**: Runs asynchronously on a dedicated worker thread using an `AtomicU64` generation counter to coalesce stale pan/zoom requests.
+- **Per-frame profiler**: Every rendered image pushes `FrameTimings` into a 120-frame ring buffer (`FrameHistory`) and feeds the live latency chart (`min / avg / p95 / max` + 60 FPS reference line). The **Benchmark Current View** action runs all available CPU and GPU engines against the exact active viewport and exports CSV/JSON reports.

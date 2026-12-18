@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] - 2026-12-18
+
+### Added
+- Complete modular Rust workspace replacing the 2014 Qt/C++ monolith:
+  - `mandelbrot-core`: backend-agnostic math engine with `FractalEngine` trait (ready for future Perturbation Theory deep zoom), `CpuScalar 1T`, `CpuRayon`, and runtime-dispatched `CPU AVX2+FMA` SIMD backends.
+  - `mandelbrot-gpu`: portable `wgpu` WGSL fragment-shader backend supporting **DirectX 12**, **Vulkan**, **Metal**, and **OpenGL**, with automatic switching between fast `f32` and emulated double-float (`df64`, ~10⁻¹³).
+  - `mandelbrot-cli`: headless high-resolution PNG/JPEG renderer and multi-backend benchmark suite with Markdown, CSV, and JSON exports.
+  - `mandelbrot-gui`: cross-platform native explorer built with `eframe`/`egui` + `wgpu` (zero Qt dependency, zero-copy GPU texture presentation).
+- Interactive **Julia set** preview inset (tracks cursor on Mandelbrot, press `Space` to lock, one-click open full-screen) and **Burning Ship** fractal family.
+- Algorithmic optimizations: row-major memory layout, cardioid & period-2 bulb skip, Brent's power-of-2 periodicity detection, smooth normalized coloring, and adaptive iteration scaling.
+- 6 modern palettes (`Ultra Fractal`, `Inferno`, `Viridis`, `Turbo`, `Electric`, `Monochrome`) alongside the 3 faithful classic 2014 palettes (`Classic Spectrum`, `Classic Copper`, `Classic Ocean`).
+- Built-in curated bookmarks across all three fractal families.
+- Real-time **per-image Performance Analyzer**: stacked frame breakdown (`Compute`, `Palette`, `Transfer`, `Total`), MP/s, Giter/s, early-exit percentages, 120-frame latency chart with 60 FPS reference line (`min / avg / p95 / max`), and **Benchmark Current View** with CSV/JSON export.
+- High-resolution export presets up to **4K UHD (3840×2160)**.
+- Dual `MIT OR Apache-2.0` licensing, full CI/CD workflows, and Criterion microbenchmarks.
+
+### Preserved
+- Original 2014 Qt/C++ implementation remains preserved in full under git tag [`v1.0`](https://github.com/vikman90/mandelbrot/releases/tag/v1.0).
+- English, Spanish, and Italian translations, keyboard zoom shortcuts (`A`/`Z`), and all 3 classic palettes.
+
+## [1.0.0] - 2014-08-25
+
+- Initial Qt/C++ Mandelbrot explorer with OpenMP parallelism, asynchronous worker thread, incremental panning, scaled zoom preview, 3 palettes, EN/ES/IT translations, and PNG/JPG export (preserved at git tag `v1.0`).
