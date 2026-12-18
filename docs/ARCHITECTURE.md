@@ -6,7 +6,7 @@ Mandelbrot Explorer v2 separates fractal mathematics, GPU execution, headless au
 
 ```mermaid
 flowchart LR
-    Core["mandelbrot-core<br/>(Pure Rust: Math, Palettes, CPU Scalar/Rayon/AVX2)"]
+    Core["mandelbrot-core<br/>(Pure Rust: Math, Palettes, Scalar/Rayon/AVX2/Perturbation)"]
     Gpu["mandelbrot-gpu<br/>(wgpu WGSL: DX12 / Vulkan / Metal / OpenGL)"]
     Cli["mandelbrot-cli<br/>(Headless Render & Benchmarks)"]
     Gui["mandelbrot-gui<br/>(eframe/egui + Zero-Copy wgpu)"]
@@ -21,7 +21,16 @@ flowchart LR
 ## Key Design Decisions
 
 ### 1. Backend-Agnostic `FractalEngine` Trait
-Every compute implementation satisfies `mandelbrot_core::FractalEngine`, taking a `RenderRequest` and returning a `RenderOutput` (packed RGBA8 buffer + `RenderStats`). This cleanly isolates rendering logic so future engines—most notably **Perturbation Theory** with arbitrary-precision reference orbits and glitch-free rebasing—drop directly into both CLI and GUI without UI changes.
+Every compute implementation satisfies `mandelbrot_core::FractalEngine`, taking a `RenderRequest` and returning a `RenderOutput` (packed RGBA8 buffer + optional `smooth_iters` + `RenderStats`). This cleanly isolates rendering logic so Scalar, Rayon, AVX2+FMA, `PerturbationEngine`, and GPU `wgpu` engines plug into both CLI and GUI uniformly.
+
+### 1.1 Deep-Zoom Perturbation Theory & Zhuoran Rebasing (`deep.rs`)
+Standard IEEE-754 `f64` loses pixel-to-pixel resolution around `scale ≈ 1e-13`. To zoom down to **`MIN_DEEP_SCALE = 1e-140`** (`~2.7 × 10¹³⁷×`, stopping before `(1e-140)² = 1e-280` approaches `f64::MIN_POSITIVE ≈ 2.2e-308`):
+- **Arbitrary-precision `Viewport`**: Tracks an optional `DeepCenter` backed by pure-Rust `dashu_float::FBig<HalfEven>` (with dynamic binary precision `required_precision_bits(scale)` in 64-bit steps, 128–1024 bits), serialized as decimal strings. Activates below `1e-11` and releases above `1e-9` for hysteresis.
+- **Reference orbit**: Computes a single high-precision reference orbit starting at the center (or probes a 5×5 coarse grid if the center escapes early).
+- **Zhuoran rebasing**: Evaluates each pixel's delta orbit in fast row-parallel `f64`, rebasing back to `Z₀ = 0` whenever `|z| < |dz|` or the reference orbit ends, preventing perturbation glitches.
+- **Burning Ship support**: Uses cancellation-free `diff_abs(x, dx)` for `|x + dx| - |x|`.
+- **Periodicity guard**: Disables fixed `f64` tolerance (`1e-13`) Brent periodicity checks when `scale < 1e-12`, preventing transient close approaches near deep minibrots from being falsely flagged as interior.
+- **Iteration headroom**: `FractalParams` clamps `max_iterations` up to `65,536` (`64..=32,768` logarithmic slider in the GUI).
 
 ### 2. CPU Optimization Evolution (v1.0 → v2.0)
 The original 2014 renderer iterated column-by-column and called `QImage::setPixel(x, y, color)` per pixel, causing cache thrashing and false sharing. In v2:
@@ -45,7 +54,7 @@ To maximize deep-zoom performance, the inner loop reuses presplit `(hi, lo)` val
 ### 4. Zero-Copy GUI Presentation, Smart Auto & Profiling
 In `mandelbrot-gui`:
 - **GPU mode**: Renders directly into an offscreen `wgpu::Texture` registered with `egui_wgpu::Renderer` via `register_native_texture`, completely avoiding CPU readback. Real asynchronous GPU completion time is measured via `wgpu::Queue::on_submitted_work_done`, and an in-flight atomic guard prevents piling up frames in the GPU queue while zooming.
-- **Smart Auto hybrid backend** (default): Uses `GPU wgpu f32` for normal zoom (`scale >= 4e-7`), then transitions seamlessly to `GPU wgpu df64` on discrete GPUs or `CPU AVX2+FMA (f64)` on integrated GPUs where CPU SIMD outpaces emulated shader `df64`.
+- **Smart Auto hybrid backend** (default): Uses `GPU wgpu f32` for normal zoom (`scale >= 4e-7`), switches to `GPU wgpu df64` on discrete GPUs or `CPU AVX2+FMA (f64)` on integrated GPUs for medium deep zoom (`1e-13 <= scale < 4e-7`), and switches seamlessly to `CPU Perturbation (FBig + f64 δ)` below `scale = 1e-13` down to `1e-140`.
 - **Two-pass zero-recompute palette coloring**: Changing palette, dragging shift/density sliders, pressing `1`–`9`, or running palette animation sets `color_dirty` without setting `fractal_dirty`.
   - On **GPU**, `fs_escape` packs lossless IEEE-754 `f32` smooth iteration counts into a cached `Rgba8Unorm` texture (portable across DX12, Vulkan, Metal, and OpenGL without float render-target extensions), and `fs_color` re-shades via `textureLoad`.
   - On **CPU** (and the Julia cursor preview inset), cached `smooth_iters` buffers are re-mapped instantly with `mandelbrot_core::recolor_smooth_iters`.

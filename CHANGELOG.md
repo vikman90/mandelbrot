@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Perturbation Theory + Zhuoran rebasing deep-zoom engine (`scale = 1e-140`, `~2.7 × 10¹³⁷×`)**:
+  - Added pure-Rust `dashu-float` (`FBig<HalfEven>`) arbitrary-precision `DeepCenter` inside `Viewport` (activating below `1e-11`, releasing above `1e-9`) and `PerturbationEngine` with 5×5 coarse probe fallback, Zhuoran rebasing, cancellation-free Burning Ship `diff_abs`, and `f64` tail for Julia.
+  - Added `--backend cpu-perturbation` and arbitrary-precision string coordinates (`--center-x` / `--center-y`) in `mandelbrot-cli`, plus inclusion in `benchmark` when viewing deep scales.
+  - Added `ActiveBackend::CpuPerturbation` and automatic `SmartAuto` switching below `scale = 1e-13` in `mandelbrot-gui`, with a logarithmic `max_iterations` slider (`64..=32,768`; core clamp raised to `65,536`).
+  - Added deep bookmarks `deep-seahorse-e25` (`1.0e-25`, `12,000` iter) and `deep-seahorse-e32` (`1.0e-32`, `42,000` iter), plus showcase render `docs/images/deep-zoom-perturbation.png`.
+  - Added regression tests for `1e-40` deep anchor invariance, direct `FBig` equivalence at `1e-30` (0/384 mismatches), and zero false-positive periodicity skips at `deep-seahorse-e25`.
+
+### Fixed
+- Disabled fixed-`1e-13` Brent periodicity detection in `PerturbationEngine` when `scale < 1e-12`, fixing false-positive interior black regions during deep zooms.
+
 ### Removed
 - Removed the 3 legacy 2014 palettes (`Classic Spectrum`, `Classic Copper`, `Classic Ocean`) and `rgb_from_wavelength`, keeping the 6 default palettes (`Ultra Fractal`, `Inferno`, `Viridis`, `Turbo`, `Electric`, `Monochrome`) on keys `1`–`6`.
 

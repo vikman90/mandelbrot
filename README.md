@@ -16,15 +16,24 @@ A fast, cross-platform fractal explorer and multi-backend compute benchmark writ
 
 *All four images above were rendered directly by `mandelbrot-cli` in 5–21 ms each at 1280×720 on CPU AVX2+FMA.*
 
+### Deep Zoom Showcase (`10⁻²⁵`, Perturbation Theory)
+
+| Deep Seahorse Valley — `scale = 1.0e-25` (`~2.7 × 10²²×`, `inferno`) |
+| :---: |
+| ![Deep Seahorse Perturbation Zoom](docs/images/deep-zoom-perturbation.png) |
+
+*Rendered at 1280×720 with `--bookmark deep-seahorse-e25 --backend cpu-perturbation` (`FBig 192b + f64 δ`, `15,141` max iter, avg `10,275.8` iter/px) in **4.28 s** (`2.21 Giter/s`).*
+
 ---
 
 ## Features
 
 - **Multiple Fractal Families**: **Mandelbrot**, interactive **Julia** (live cursor preview inset + one-click full-screen jump), and **Burning Ship**.
-- **5 Interchangeable Compute Backends** (behind the `FractalEngine` trait, ready for future Perturbation Theory deep zoom):
+- **6 Interchangeable Compute Backends** (behind the `FractalEngine` trait):
   - **CPU Scalar 1T (`f64`)** — clean single-thread reference baseline.
   - **CPU Rayon (`f64`)** — row-major contiguous buffers parallelized across all CPU cores with zero false sharing.
   - **CPU AVX2+FMA + Rayon (`f64 × 4`)** — explicit SIMD kernel with runtime CPU detection and automatic fallback.
+  - **CPU Perturbation + Rayon (`FBig + f64 δ`)** — pure-Rust arbitrary-precision reference orbit (`dashu-float`) with **Zhuoran rebasing** (glitch-free), unlocking deep zooms down to **`scale = 1e-140`** (`~2.7 × 10¹³⁷×`).
   - **GPU `wgpu` Fast (`f32`)** — fullscreen WGSL fragment shader running on **DirectX 12**, **Vulkan**, **Metal**, and **OpenGL**.
   - **GPU `wgpu` Deep (`df64`)** — emulated double-float arithmetic (~48-bit mantissa via Dekker/Knuth `two_sum` and Veltkamp `4097.0` exact `f32` splitting) reaching `scale ≈ 10⁻¹³` even on integrated GPUs with zero native `f64` support.
 - **Built-in Per-Image Performance Analyzer**:
@@ -44,7 +53,7 @@ A fast, cross-platform fractal explorer and multi-backend compute benchmark writ
 
 ```mermaid
 flowchart LR
-    Core["mandelbrot-core<br/>(Math, Palettes, Bookmarks, Telemetry,<br/>Scalar / Rayon / AVX2+FMA)"]
+    Core["mandelbrot-core<br/>(Math, Palettes, Bookmarks, Telemetry,<br/>Scalar / Rayon / AVX2+FMA / Perturbation)"]
     Gpu["mandelbrot-gpu<br/>(wgpu WGSL: DX12 / Vulkan / Metal / OpenGL,<br/>f32 & df64)"]
     Cli["mandelbrot-cli<br/>(Headless 4K Render & Benchmarks)"]
     Gui["mandelbrot-gui<br/>(eframe/egui + Zero-Copy wgpu)"]
@@ -87,7 +96,7 @@ Measured with `mandelbrot-cli benchmark --width 1920 --height 1080 --max-iter 51
 | GPU wgpu f32 (Vulkan) | f32 | 17.35 | 14.88 | 0.00 | 119.5 | — | 42.6x |
 | GPU wgpu df64 (Vulkan) | df64 (emulated) | 133.08 | 130.10 | 0.00 | 15.6 | — | 5.6x |
 
-> **Note**: Headless CLI timings for GPU include full 1080p staging-buffer readback to CPU RAM (`Total`). Inside `mandelbrot-gui`, rendering is **zero-copy** into a registered GPU texture, GPU completion time is measured asynchronously via `on_submitted_work_done`, and the default **Smart Auto** backend automatically switches from `GPU wgpu f32` to `CPU AVX2+FMA (f64)` on integrated GPUs (or `GPU wgpu df64` on discrete GPUs) at deep zoom (`scale < 4e-7`), paired with progressive interactive resolution while panning/zooming.
+> **Note**: Headless CLI timings for GPU include full 1080p staging-buffer readback to CPU RAM (`Total`). Inside `mandelbrot-gui`, rendering is **zero-copy** into a registered GPU texture, GPU completion time is measured asynchronously via `on_submitted_work_done`, and the default **Smart Auto** backend automatically switches from `GPU wgpu f32` to `CPU AVX2+FMA (f64)` on integrated GPUs (or `GPU wgpu df64` on discrete GPUs) at medium deep zoom (`scale < 4e-7`), and seamlessly into `CPU Perturbation (FBig + f64 δ)` below `scale = 1e-13` all the way down to `1e-140`, paired with progressive interactive resolution and a logarithmic iteration slider (`64..=32,768`).
 
 ---
 
@@ -131,6 +140,13 @@ Force a specific graphics API (useful for benchmarking or older GPUs like Intel 
   --palette inferno \
   --backend gpu-auto \
   --output seahorse-4k.png
+
+# Render a deep-zoom PNG at 10^-25 with Perturbation Theory
+./target/release/mandelbrot-cli render \
+  --bookmark deep-seahorse-e25 \
+  --width 1280 --height 720 \
+  --backend cpu-perturbation \
+  --output deep-zoom-perturbation.png
 
 # Benchmark all CPU & GPU backends and export CSV/JSON
 ./target/release/mandelbrot-cli benchmark \
@@ -177,6 +193,7 @@ The test suite verifies:
 - Analytical Mandelbrot/Julia points, cardioid & period-2 bulb bounds, and zoom anchor invariance.
 - Exact low-horizon (`max_iter = 40`) agreement between CPU Scalar and AVX2+FMA across all 3 fractals, plus bit-identical Rayon output.
 - WGSL uniform struct alignment and **real GPU equivalence** against CPU `f64`—including deep zoom (`scale = 7.5e-9`) where `df64` achieves **0.16 mean RGB diff (100.0% close pixels)** vs `f32` (**32.75 mean RGB diff, 12.9% close pixels**).
+- Arbitrary-precision `Viewport` zoom anchor invariance at `1e-40`, exact agreement of `PerturbationEngine` against direct `FBig` ground truth at `1e-30` (0/384 mismatches), and zero false-positive periodicity skips at `deep-seahorse-e25`.
 
 ---
 
