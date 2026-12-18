@@ -1260,7 +1260,11 @@ impl eframe::App for MandelbrotApp {
                         ui.separator();
                         let mut max_i = self.params.max_iterations;
                         if ui
-                            .add(egui::Slider::new(&mut max_i, 64..=4096).text(s.max_iterations))
+                            .add(
+                                egui::Slider::new(&mut max_i, 64..=32_768)
+                                    .logarithmic(true)
+                                    .text(s.max_iterations),
+                            )
                             .changed()
                         {
                             self.params.max_iterations = max_i;
