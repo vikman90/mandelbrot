@@ -1,0 +1,17 @@
+[package]
+name = "mandelbrot-gpu"
+description = "Portable wgpu WGSL fragment-shader backend (DX12, Vulkan, Metal, OpenGL) with f32 and df64 modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+mandelbrot-core = { path = "../mandelbrot-core" }
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+serde.workspace = true
+thiserror.workspace = true
