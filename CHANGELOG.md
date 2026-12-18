@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Instant zero-recompute palette coloring (CPU + GPU)**:
+  - Exposed `mandelbrot_core::recolor_smooth_iters` and cached `smooth_iters` on CPU (main canvas and Julia inset preview).
+  - Added two-pass WGSL pipeline (`fs_escape` packing IEEE-754 `f32` losslessly into `Rgba8Unorm`, `fs_color` re-shading via `textureLoad`).
+  - Split `fractal_dirty` and `color_dirty` in `mandelbrot-gui` so palette changes, shift/density sliders, keys `1`–`9`, and palette cycling animation never recompute the fractal.
+- **Interior periodicity early exits (Julia & Mandelbrot)**:
+  - Added vectorized Brent's power-of-2 periodicity detection (`tol = 1e-13`) in AVX2+FMA SIMD and in GPU `f32` (`tol = 1e-6`, disabled for Burning Ship), avoiding full `max_iter` cost inside black Fatou basins and bulbs (100% early exit on zoomed `julia-rabbit` interior, ~44 avg iter/px vs 2134).
 - **Ergonomic controls & speed modifiers**:
   - Unified `WASD` + Arrow keys for panning (removing the `A` zoom conflict) and assigned `E`/`Q` (alongside `+`/`-` and `PageUp`/`PageDown`) to zoom in/out.
   - Added `Shift` (3× turbo) and `Ctrl` (0.25× precision) modifiers for both keyboard pan/zoom and mouse-wheel zoom.
