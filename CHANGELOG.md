@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Deep-zoom & GPU latency optimizations**:
+  - Optimized `df64` WGSL shader with presplit multiply/square helpers (6 → 2 `df_split` calls/iter), `df_add_fast`/`df_sub_fast`, and Brent periodicity detection (~26–28% faster on Intel UHD 750 with identical `0.16` mean RGB diff vs CPU `f64`).
+  - Tightened `GpuPrecisionMode::Auto` switch threshold from `2e-6` to `4e-7`.
+  - Fixed GUI GPU timing to report real asynchronous completion via `wgpu::Queue::on_submitted_work_done` and added an in-flight guard to prevent queue backlog while scrolling.
+  - Added **Smart Auto** default hybrid backend (`GPU f32` for normal zoom, `GPU df64` on discrete GPUs / `CPU AVX2+FMA f64` on integrated GPUs for deep zoom).
+  - Added progressive interactive preview (`0.5×` / `0.35×` while dragging or zooming heavy frames, refining to `1.0×` after 120 ms idle) and throttled Julia cursor preview updates.
+
 ## [2.0.0] - 2026-12-18
 
 ### Added

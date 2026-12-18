@@ -40,8 +40,12 @@ The original 2014 renderer iterated column-by-column and called `QImage::setPixe
 #### Emulated Double-Float (`df64`) Precision
 Consumer GPUs (both integrated Intel HD and GeForce RTX) either lack or heavily throttle native `f64` throughput. The shader splits each `f64` coordinate into a `(hi, lo)` pair of `f32` values (~48 bits of mantissa, reaching `scale ≈ 1e-13`) using Dekker/Knuth `two_sum` and **Veltkamp's exact `4097.0` (`2^12 + 1`) `f32` split** for `two_prod` (avoiding drivers that lower WGSL `fma` to non-fused `mad`). A runtime uniform `one = 1.0` guards `two_sum` and `df_split` against algebraic folding by FXC/DXC/SPIR-V/GLSL optimizers.
 
-### 4. Zero-Copy GUI Presentation & Profiling
+To maximize deep-zoom performance, the inner loop reuses presplit `(hi, lo)` values (`df_mul_presplit` / `df_sqr_presplit`, cutting `df_split` calls from 6 down to 2 per iteration), uses `df_add_fast` / `df_sub_fast`, and performs Brent's power-of-2 periodicity detection (`tol = 1e-12`). `GpuPrecisionMode::Auto` stays on fast `f32` until `scale < 4e-7`.
+
+### 4. Zero-Copy GUI Presentation, Smart Auto & Profiling
 In `mandelbrot-gui`:
-- **GPU mode**: Renders directly into an offscreen `wgpu::Texture` registered with `egui_wgpu::Renderer` via `register_native_texture`, completely avoiding CPU readback.
+- **GPU mode**: Renders directly into an offscreen `wgpu::Texture` registered with `egui_wgpu::Renderer` via `register_native_texture`, completely avoiding CPU readback. Real asynchronous GPU completion time is measured via `wgpu::Queue::on_submitted_work_done`, and an in-flight atomic guard prevents piling up frames in the GPU queue while zooming.
+- **Smart Auto hybrid backend** (default): Uses `GPU wgpu f32` for normal zoom (`scale >= 4e-7`), then transitions seamlessly to `GPU wgpu df64` on discrete GPUs or `CPU AVX2+FMA (f64)` on integrated GPUs where CPU SIMD outpaces emulated shader `df64`.
+- **Progressive interactive resolution**: When recent full-resolution frames exceed 20 ms (80 ms), dragging/zooming renders at `0.5×` (`0.35×`) resolution and automatically refines to `1.0×` after 120 ms of idle time. Julia cursor preview updates are throttled while actively moving.
 - **CPU mode**: Runs asynchronously on a dedicated worker thread using an `AtomicU64` generation counter to coalesce stale pan/zoom requests.
 - **Per-frame profiler**: Every rendered image pushes `FrameTimings` into a 120-frame ring buffer (`FrameHistory`) and feeds the live latency chart (`min / avg / p95 / max` + 60 FPS reference line). The **Benchmark Current View** action runs all available CPU and GPU engines against the exact active viewport and exports CSV/JSON reports.

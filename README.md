@@ -71,23 +71,23 @@ Measured with `mandelbrot-cli benchmark --width 1920 --height 1080 --max-iter 51
 
 | Backend | Precision | Total (ms) | Compute (ms) | Color (ms) | MP/s | Giter/s | Speedup |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| CPU Scalar 1T (f64) | f64 | 167.60 | 138.98 | 28.16 | 12.4 | 0.22 | 1.0x |
-| CPU Rayon (f64) | f64 | 14.69 | 11.39 | 3.30 | 141.1 | 2.73 | 11.4x |
-| CPU AVX2+FMA + Rayon (f64) | f64 x4 AVX2 | 10.03 | 6.92 | 3.04 | 206.8 | 5.14 | 16.7x |
-| GPU wgpu f32 (Vulkan) | f32 | 6.07 | 3.60 | 0.00 | 341.6 | — | 27.6x |
-| GPU wgpu df64 (Vulkan) | df64 (emulated) | 36.90 | 34.34 | 0.00 | 56.2 | — | 4.5x |
+| CPU Scalar 1T (f64) | f64 | 152.37 | 126.88 | 25.49 | 13.6 | 0.24 | 1.0x |
+| CPU Rayon (f64) | f64 | 13.72 | 10.61 | 3.11 | 151.2 | 2.93 | 11.1x |
+| CPU AVX2+FMA + Rayon (f64) | f64 x4 AVX2 | 9.57 | 6.58 | 2.98 | 216.7 | 5.40 | 15.9x |
+| GPU wgpu f32 (Vulkan) | f32 | 6.36 | 3.74 | 0.00 | 326.1 | — | 24.0x |
+| GPU wgpu df64 (Vulkan) | df64 (emulated) | 27.18 | 24.65 | 0.00 | 76.3 | — | 5.6x |
 
 ### Seahorse Valley (1920×1080, `max_iter = 512`)
 
 | Backend | Precision | Total (ms) | Compute (ms) | Color (ms) | MP/s | Giter/s | Speedup |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| CPU Scalar 1T (f64) | f64 | 763.28 | 738.03 | 25.25 | 2.7 | 0.28 | 1.0x |
-| CPU Rayon (f64) | f64 | 53.77 | 50.85 | 2.87 | 38.6 | 4.12 | 14.2x |
-| CPU AVX2+FMA + Rayon (f64) | f64 x4 AVX2 | 26.18 | 23.32 | 2.85 | 79.2 | 9.00 | 29.2x |
-| GPU wgpu f32 (Vulkan) | f32 | 17.38 | 14.62 | 0.00 | 119.3 | — | 43.9x |
-| GPU wgpu df64 (Vulkan) | df64 (emulated) | 178.08 | 175.72 | 0.00 | 11.6 | — | 4.3x |
+| CPU Scalar 1T (f64) | f64 | 739.64 | 714.49 | 25.20 | 2.8 | 0.29 | 1.0x |
+| CPU Rayon (f64) | f64 | 54.01 | 51.20 | 2.86 | 38.4 | 4.09 | 13.7x |
+| CPU AVX2+FMA + Rayon (f64) | f64 x4 AVX2 | 26.37 | 23.43 | 2.87 | 78.6 | 8.96 | 28.1x |
+| GPU wgpu f32 (Vulkan) | f32 | 17.35 | 14.88 | 0.00 | 119.5 | — | 42.6x |
+| GPU wgpu df64 (Vulkan) | df64 (emulated) | 133.08 | 130.10 | 0.00 | 15.6 | — | 5.6x |
 
-> **Note**: Headless CLI timings for GPU include full 1080p staging-buffer readback to CPU RAM (`Total`). Inside `mandelbrot-gui`, rendering is **zero-copy** into a registered GPU texture, so frame times track the `Compute (ms)` column directly. On dedicated GPUs (e.g., NVIDIA RTX / AMD Radeon), `f32` and `df64` throughput scale dramatically further—and on legacy hardware like Intel HD 5000, use `--gpu-backend dx12` or `--gpu-backend gl` (OpenGL).
+> **Note**: Headless CLI timings for GPU include full 1080p staging-buffer readback to CPU RAM (`Total`). Inside `mandelbrot-gui`, rendering is **zero-copy** into a registered GPU texture, GPU completion time is measured asynchronously via `on_submitted_work_done`, and the default **Smart Auto** backend automatically switches from `GPU wgpu f32` to `CPU AVX2+FMA (f64)` on integrated GPUs (or `GPU wgpu df64` on discrete GPUs) at deep zoom (`scale < 4e-7`), paired with progressive interactive resolution while panning/zooming.
 
 ---
 
