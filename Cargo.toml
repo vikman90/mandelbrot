@@ -29,6 +29,8 @@ egui = "0.31"
 clap = { version = "4", features = ["derive"] }
 rfd = "0.15"
 criterion = "0.5"
+dashu-float = "0.4"
+dashu-base = "0.4"
 
 [profile.release]
 opt-level = 3

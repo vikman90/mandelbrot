@@ -5,6 +5,7 @@
 
 pub mod bookmarks;
 mod cpu;
+pub mod deep;
 pub mod engine;
 pub mod export;
 pub mod fractal;
@@ -14,6 +15,10 @@ pub mod viewport;
 
 pub use bookmarks::{find_bookmark, Bookmark, BOOKMARKS};
 pub use cpu::scalar::recolor_smooth_iters;
+pub use deep::{
+    required_precision_bits, DeepCenter, PerturbationEngine, DEEP_PRECISION_THRESHOLD,
+    MIN_DEEP_SCALE,
+};
 pub use engine::{CpuBackendKind, CpuEngine, FractalEngine, RenderOutput, RenderRequest};
 pub use export::{save_rgba_image, ExportError};
 pub use fractal::{
@@ -217,7 +222,7 @@ mod tests {
                     max_iterations: 200,
                     ..low_req.params
                 },
-                ..low_req
+                ..low_req.clone()
             };
             let out_s = scalar.render(&high_req);
             let out_r = rayon.render(&high_req);
@@ -318,6 +323,152 @@ mod tests {
             ..base_req
         });
         assert_eq!(recolored, full_out.rgba);
+    }
+
+    #[test]
+    fn deep_viewport_zoom_anchor_invariant_at_e40() {
+        use dashu_base::Abs;
+        let mut vp = Viewport::new_deep(
+            "-0.743643887037158704752191506114774",
+            "0.131825904205311970493132056385139",
+            1e-40,
+            1280,
+            720,
+        )
+        .expect("deep viewport");
+        let dc_before = vp.deep_center.clone().expect("deep_center active");
+        let px = 400.0;
+        let py = 300.0;
+        let bits = required_precision_bits(1e-40);
+        let anchor_re = (&dc_before.re + deep::f64_to_fbig((px - 640.0) * vp.scale, bits))
+            .with_precision(bits)
+            .value();
+        let anchor_im = (&dc_before.im + deep::f64_to_fbig((py - 360.0) * vp.scale, bits))
+            .with_precision(bits)
+            .value();
+
+        vp.zoom_at_pixel(10.0, px, py);
+        assert!((vp.scale - 1e-41).abs() < 1e-53);
+
+        let dc_after = vp.deep_center.as_ref().expect("deep_center retained");
+        let after_re = (&dc_after.re + deep::f64_to_fbig((px - 640.0) * vp.scale, bits))
+            .with_precision(bits)
+            .value();
+        let after_im = (&dc_after.im + deep::f64_to_fbig((py - 360.0) * vp.scale, bits))
+            .with_precision(bits)
+            .value();
+        let err_re = (&anchor_re - &after_re).abs().to_f64().value();
+        let err_im = (&anchor_im - &after_im).abs().to_f64().value();
+        assert!(err_re < 1e-52, "deep anchor re drifted: {err_re:e}");
+        assert!(err_im < 1e-52, "deep anchor im drifted: {err_im:e}");
+    }
+
+    #[test]
+    fn perturbation_matches_f64_at_mini_mandelbrot() {
+        let mini = find_bookmark("mini-mandelbrot").expect("mini-mandelbrot");
+        let req = RenderRequest {
+            viewport: mini.to_viewport(128, 72),
+            params: FractalParams {
+                max_iterations: 512,
+                adaptive_iterations: false,
+                ..mini.to_params()
+            },
+            palette: PaletteId::Turbo,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let cpu = CpuEngine::new(CpuBackendKind::RayonMultiThread).render(&req);
+        let pert = PerturbationEngine::new().render(&req);
+
+        let mean_diff = cpu
+            .rgba
+            .chunks_exact(4)
+            .zip(pert.rgba.chunks_exact(4))
+            .map(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+            })
+            .sum::<i32>() as f64
+            / ((128 * 72 * 3) as f64);
+        assert!(
+            mean_diff < 0.5,
+            "perturbation diverged from f64 at mini-mandelbrot: {mean_diff:.3}"
+        );
+    }
+
+    #[test]
+    fn perturbation_matches_direct_bigfloat_at_e30() {
+        let re_s = "-0.743643887037158704752191506114774";
+        let im_s = "0.131825904205311970493132056385139";
+        let scale = 1e-30;
+        let (w, h) = (24u32, 16u32);
+        let max_iter = 1024u32;
+        let vp = Viewport::new_deep(re_s, im_s, scale, w, h).expect("deep vp");
+        let req = RenderRequest {
+            viewport: vp.clone(),
+            params: FractalParams {
+                kind: FractalKind::Mandelbrot,
+                julia_c: Complex64::new(0.0, 0.0),
+                max_iterations: max_iter,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                escape_radius: 16.0,
+            },
+            palette: PaletteId::Inferno,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+
+        let pert = PerturbationEngine::new().render(&req);
+        let smooth_p = pert.smooth_iters.as_ref().unwrap();
+
+        let bits = required_precision_bits(scale);
+        let dc = vp.deep_center.as_ref().unwrap();
+        let two = deep::f64_to_fbig(2.0, bits);
+        let esc_sq = 256.0;
+        let half_w = w as f64 * 0.5;
+        let half_h = h as f64 * 0.5;
+
+        let mut mismatches = 0usize;
+        for y in 0..h {
+            let ci = (&dc.im + deep::f64_to_fbig((y as f64 - half_h) * scale, bits))
+                .with_precision(bits)
+                .value();
+            for x in 0..w {
+                let cr = (&dc.re + deep::f64_to_fbig((x as f64 - half_w) * scale, bits))
+                    .with_precision(bits)
+                    .value();
+                let mut zr = deep::f64_to_fbig(0.0, bits);
+                let mut zi = deep::f64_to_fbig(0.0, bits);
+                let mut truth = -1.0f32;
+                for iter in 0..max_iter {
+                    let zrf = zr.to_f64().value();
+                    let zif = zi.to_f64().value();
+                    let mag2 = zrf * zrf + zif * zif;
+                    if mag2 > esc_sq {
+                        truth = smooth_escape_value(iter, mag2);
+                        break;
+                    }
+                    let zr2 = (&zr * &zr).with_precision(bits).value();
+                    let zi2 = (&zi * &zi).with_precision(bits).value();
+                    let nr = (&zr2 - &zi2 + &cr).with_precision(bits).value();
+                    let ni = ((&two * &zr).with_precision(bits).value() * &zi + &ci)
+                        .with_precision(bits)
+                        .value();
+                    zr = nr;
+                    zi = ni;
+                }
+                let got = smooth_p[(y * w + x) as usize];
+                if (truth < 0.0) != (got < 0.0) || (truth >= 0.0 && (truth - got).abs() > 1e-2) {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert_eq!(
+            mismatches, 0,
+            "perturbation mismatched direct FBig ground truth at 1e-30 ({mismatches} pixels)"
+        );
     }
 
     #[test]

@@ -14,6 +14,9 @@ pub struct Bookmark {
     pub kind: FractalKind,
     pub center_x: f64,
     pub center_y: f64,
+    /// Optional high-precision decimal coordinate strings for deep-zoom bookmarks.
+    pub center_x_str: Option<&'static str>,
+    pub center_y_str: Option<&'static str>,
     /// Pixel scale normalized to a 1280-pixel-wide reference viewport.
     pub scale_at_1280: f64,
     pub julia_c: Complex64,
@@ -28,13 +31,13 @@ impl Bookmark {
         let h = height.max(1) as f64;
         let scale_w = self.scale_at_1280 * (1280.0 / w);
         let scale_h = self.scale_at_1280 * (720.0 / h);
-        Viewport::new(
-            self.center_x,
-            self.center_y,
-            scale_w.max(scale_h),
-            width,
-            height,
-        )
+        let scale = scale_w.max(scale_h);
+        if let (Some(rx), Some(ry)) = (self.center_x_str, self.center_y_str) {
+            if let Ok(vp) = Viewport::new_deep(rx, ry, scale, width, height) {
+                return vp;
+            }
+        }
+        Viewport::new(self.center_x, self.center_y, scale, width, height)
     }
 
     pub fn to_params(&self) -> FractalParams {
@@ -67,6 +70,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Mandelbrot,
         center_x: -0.55,
         center_y: 0.0,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.5 / 1280.0,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 512,
@@ -80,6 +85,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Mandelbrot,
         center_x: -0.743_643_887_037_151,
         center_y: 0.131_825_904_205_33,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 2.2e-5,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 1024,
@@ -93,6 +100,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Mandelbrot,
         center_x: 0.281_717_921_930_775,
         center_y: 0.577_105_284_148_850_5,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 1.8e-4,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 768,
@@ -106,6 +115,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Mandelbrot,
         center_x: -0.088,
         center_y: 0.654,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 4.5e-5,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 768,
@@ -119,6 +130,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Mandelbrot,
         center_x: -1.749_759_145_130_366_5,
         center_y: 0.000_000_003_685_138,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 1.5e-9,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 1024,
@@ -132,6 +145,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Mandelbrot,
         center_x: -1.250_66,
         center_y: 0.020_12,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.5e-6,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 1024,
@@ -145,6 +160,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Julia,
         center_x: 0.0,
         center_y: 0.0,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.2 / 1280.0,
         julia_c: Complex64::new(-0.8, 0.156),
         max_iterations: 512,
@@ -158,6 +175,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Julia,
         center_x: 0.0,
         center_y: 0.0,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.1 / 1280.0,
         julia_c: Complex64::new(-0.123, 0.745),
         max_iterations: 512,
@@ -171,6 +190,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Julia,
         center_x: 0.0,
         center_y: 0.0,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.2 / 1280.0,
         julia_c: Complex64::new(-0.75, 0.0),
         max_iterations: 512,
@@ -184,6 +205,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::Julia,
         center_x: 0.0,
         center_y: 0.0,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.0 / 1280.0,
         julia_c: Complex64::new(0.285, 0.01),
         max_iterations: 512,
@@ -197,6 +220,8 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::BurningShip,
         center_x: -0.45,
         center_y: -0.5,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 3.6 / 1280.0,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 512,
@@ -210,10 +235,42 @@ pub const BOOKMARKS: &[Bookmark] = &[
         kind: FractalKind::BurningShip,
         center_x: -1.755,
         center_y: -0.028,
+        center_x_str: None,
+        center_y_str: None,
         scale_at_1280: 1.4e-4,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 512,
         palette: PaletteId::Inferno,
+    },
+    Bookmark {
+        id: "deep-seahorse-e25",
+        name_en: "Deep Seahorse (10^-25)",
+        name_es: "Caballito profundo (10^-25)",
+        name_it: "Cavalluccio profondo (10^-25)",
+        kind: FractalKind::Mandelbrot,
+        center_x: -0.743_643_887_037_158_7,
+        center_y: 0.131_825_904_205_311_98,
+        center_x_str: Some("-0.743643887037158704752191506114774"),
+        center_y_str: Some("0.131825904205311970493132056385139"),
+        scale_at_1280: 1.0e-25,
+        julia_c: Complex64::new(0.0, 0.0),
+        max_iterations: 2048,
+        palette: PaletteId::Inferno,
+    },
+    Bookmark {
+        id: "deep-seahorse-e35",
+        name_en: "Deep Seahorse (10^-35)",
+        name_es: "Caballito profundo (10^-35)",
+        name_it: "Cavalluccio profondo (10^-35)",
+        kind: FractalKind::Mandelbrot,
+        center_x: -0.743_643_887_037_158_7,
+        center_y: 0.131_825_904_205_311_98,
+        center_x_str: Some("-0.743643887037158704752191506114774"),
+        center_y_str: Some("0.131825904205311970493132056385139"),
+        scale_at_1280: 1.0e-35,
+        julia_c: Complex64::new(0.0, 0.0),
+        max_iterations: 3072,
+        palette: PaletteId::Electric,
     },
 ];
 

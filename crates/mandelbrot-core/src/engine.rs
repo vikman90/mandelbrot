@@ -9,7 +9,7 @@ use crate::palette::PaletteId;
 use crate::viewport::Viewport;
 
 /// Complete, backend-agnostic specification of a single frame to render.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderRequest {
     pub viewport: Viewport,
     pub params: FractalParams,
