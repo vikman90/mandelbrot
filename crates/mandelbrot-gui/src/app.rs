@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::i18n::Language;
 use crate::ui::perf_panel;
@@ -23,17 +23,21 @@ use crate::ui::perf_panel;
 /// Selectable compute backend inside the GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ActiveBackend {
+    /// Automatically chooses GPU `f32` for normal zoom and the fastest deep-zoom
+    /// engine (GPU `df64` on discrete GPUs, CPU AVX2+FMA `f64` on integrated GPUs).
+    #[default]
+    SmartAuto,
     CpuScalar,
     CpuRayon,
     CpuAvx2,
-    #[default]
     GpuAuto,
     GpuF32,
     GpuDf64,
 }
 
 impl ActiveBackend {
-    pub const ALL: [ActiveBackend; 6] = [
+    pub const ALL: [ActiveBackend; 7] = [
+        ActiveBackend::SmartAuto,
         ActiveBackend::GpuAuto,
         ActiveBackend::GpuF32,
         ActiveBackend::GpuDf64,
@@ -44,6 +48,7 @@ impl ActiveBackend {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            ActiveBackend::SmartAuto => "Smart Auto (GPU f32 + Deep)",
             ActiveBackend::CpuScalar => "CPU Scalar 1T (f64)",
             ActiveBackend::CpuRayon => "CPU Rayon (f64)",
             ActiveBackend::CpuAvx2 => "CPU AVX2+FMA (f64)",
@@ -53,10 +58,20 @@ impl ActiveBackend {
         }
     }
 
-    pub fn is_gpu(self) -> bool {
+    pub fn is_gpu_only(self) -> bool {
         matches!(
             self,
             ActiveBackend::GpuAuto | ActiveBackend::GpuF32 | ActiveBackend::GpuDf64
+        )
+    }
+
+    pub fn is_gpu_preferred(self) -> bool {
+        matches!(
+            self,
+            ActiveBackend::SmartAuto
+                | ActiveBackend::GpuAuto
+                | ActiveBackend::GpuF32
+                | ActiveBackend::GpuDf64
         )
     }
 
@@ -121,6 +136,7 @@ struct PersistedSettings {
     palette: PaletteId,
     adaptive_iterations: bool,
     smooth_coloring: bool,
+    fast_preview: bool,
     show_hud: bool,
     show_perf_panel: bool,
     show_controls: bool,
@@ -130,10 +146,11 @@ impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
             language: Language::detect_system(),
-            backend: ActiveBackend::GpuAuto,
+            backend: ActiveBackend::SmartAuto,
             palette: PaletteId::UltraFractal,
             adaptive_iterations: true,
             smooth_coloring: true,
+            fast_preview: true,
             show_hud: true,
             show_perf_panel: false,
             show_controls: true,
@@ -316,8 +333,15 @@ pub struct MandelbrotApp {
     show_controls: bool,
     show_perf_panel: bool,
     show_hud: bool,
+    fast_preview: bool,
     export_preset: ExportPreset,
     status_toast: Option<(String, Instant)>,
+
+    // Progressive interaction state
+    last_input_at: Option<Instant>,
+    preview_resolution_scale: f32,
+    last_full_res_ms: f64,
+    last_rendered_is_gpu: bool,
 
     // Interactive Julia inset preview
     julia_preview_enabled: bool,
@@ -359,7 +383,7 @@ impl MandelbrotApp {
             .unwrap_or_default();
 
         let gpu = cc.wgpu_render_state.clone().map(GpuState::new);
-        if gpu.is_none() && settings.backend.is_gpu() {
+        if gpu.is_none() && settings.backend.is_gpu_only() {
             settings.backend = ActiveBackend::CpuAvx2;
         }
 
@@ -418,8 +442,13 @@ impl MandelbrotApp {
             show_controls: settings.show_controls,
             show_perf_panel: settings.show_perf_panel,
             show_hud: settings.show_hud,
+            fast_preview: settings.fast_preview,
             export_preset: ExportPreset::CurrentWindow,
             status_toast: None,
+            last_input_at: None,
+            preview_resolution_scale: 1.0,
+            last_full_res_ms: 0.0,
+            last_rendered_is_gpu: gpu.is_some() && settings.backend.is_gpu_preferred(),
             julia_preview_enabled: true,
             julia_locked: false,
             julia_preview_c: Complex64::new(-0.8, 0.156),
@@ -456,6 +485,75 @@ impl MandelbrotApp {
         }
     }
 
+    /// Returns a request with raster size scaled by `res_scale` while preserving
+    /// the exact complex-plane framing.
+    fn scaled_request(&self, res_scale: f32) -> RenderRequest {
+        let mut req = self.current_request();
+        if (res_scale - 1.0).abs() > 0.01 {
+            let new_w = ((self.viewport.width as f32) * res_scale).round().max(64.0) as u32;
+            let new_h = ((self.viewport.height as f32) * res_scale)
+                .round()
+                .max(64.0) as u32;
+            req.viewport = self.viewport.scaled_to_resolution(new_w, new_h);
+        }
+        req
+    }
+
+    /// Resolves `(use_gpu, gpu_precision, cpu_kind)` for the current viewport and backend setting.
+    fn resolve_backend(&self) -> (bool, GpuPrecisionMode, CpuBackendKind) {
+        match self.backend {
+            ActiveBackend::SmartAuto => {
+                if let Some(gpu) = &self.gpu {
+                    if self.viewport.scale >= 4e-7 {
+                        (true, GpuPrecisionMode::F32, CpuBackendKind::SimdAvx2Rayon)
+                    } else if gpu.info.device_type == "DiscreteGpu" {
+                        (true, GpuPrecisionMode::Df64, CpuBackendKind::SimdAvx2Rayon)
+                    } else {
+                        (false, GpuPrecisionMode::Auto, CpuBackendKind::SimdAvx2Rayon)
+                    }
+                } else {
+                    (false, GpuPrecisionMode::Auto, CpuBackendKind::SimdAvx2Rayon)
+                }
+            }
+            ActiveBackend::GpuAuto | ActiveBackend::GpuF32 | ActiveBackend::GpuDf64 => {
+                if self.gpu.is_some() {
+                    (true, self.backend.gpu_precision(), self.backend.cpu_kind())
+                } else {
+                    (false, GpuPrecisionMode::Auto, CpuBackendKind::SimdAvx2Rayon)
+                }
+            }
+            ActiveBackend::CpuScalar | ActiveBackend::CpuRayon | ActiveBackend::CpuAvx2 => {
+                (false, GpuPrecisionMode::Auto, self.backend.cpu_kind())
+            }
+        }
+    }
+
+    /// Chooses interactive render resolution scale (`1.0`, `0.5`, or `0.35`).
+    fn interactive_res_scale(&self) -> f32 {
+        if !self.fast_preview {
+            return 1.0;
+        }
+        let actively_interacting = self
+            .last_input_at
+            .map(|t| t.elapsed() < Duration::from_millis(120))
+            .unwrap_or(false);
+        if !actively_interacting {
+            return 1.0;
+        }
+        if self.last_full_res_ms > 80.0 {
+            0.35
+        } else if self.last_full_res_ms > 20.0 {
+            0.5
+        } else {
+            1.0
+        }
+    }
+
+    fn note_interaction(&mut self) {
+        self.last_input_at = Some(Instant::now());
+        self.dirty = true;
+    }
+
     fn set_toast(&mut self, msg: String) {
         self.status_toast = Some((msg, Instant::now()));
     }
@@ -488,13 +586,14 @@ impl MandelbrotApp {
         self.mark_dirty();
     }
 
-    fn submit_cpu_job(&mut self) {
+    fn submit_cpu_job(&mut self, cpu_kind: CpuBackendKind, res_scale: f32) {
         let gen = self.cpu_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.cpu_tx.send(CpuJob {
             generation: gen,
-            backend: self.backend.cpu_kind(),
-            request: self.current_request(),
+            backend: cpu_kind,
+            request: self.scaled_request(res_scale),
         });
+        self.preview_resolution_scale = res_scale;
         self.cpu_pending = true;
         self.dirty = false;
     }
@@ -510,6 +609,9 @@ impl MandelbrotApp {
                 upload_ms: ev.submit_ms,
                 total_ms: ev.submit_ms + ev.gpu_ms,
             };
+            if (self.preview_resolution_scale - 1.0).abs() < 0.01 {
+                self.last_full_res_ms = timings.total_ms;
+            }
             let stats = RenderStats {
                 backend_name: ev.backend_name,
                 precision_label: ev.precision_label,
@@ -523,6 +625,7 @@ impl MandelbrotApp {
                 periodicity_skipped: 0,
                 timings,
             };
+            self.last_rendered_is_gpu = true;
             self.history.push(timings);
             self.last_stats = stats;
         }
@@ -553,6 +656,10 @@ impl MandelbrotApp {
             let mut stats = res.output.stats;
             stats.timings.upload_ms = upload_ms;
             stats.timings.total_ms += upload_ms;
+            if (self.preview_resolution_scale - 1.0).abs() < 0.01 {
+                self.last_full_res_ms = stats.timings.total_ms;
+            }
+            self.last_rendered_is_gpu = false;
             self.history.push(stats.timings);
             self.last_stats = stats;
             self.cpu_pending = false;
@@ -682,7 +789,7 @@ impl MandelbrotApp {
         });
 
         if changed {
-            self.mark_dirty();
+            self.note_interaction();
         }
     }
 
@@ -705,13 +812,14 @@ impl MandelbrotApp {
             ..self.current_request()
         };
 
-        let out = if self.backend.is_gpu() {
-            match GpuHeadlessEngine::new(self.gpu_pref, self.backend.gpu_precision()) {
+        let (use_gpu, gpu_precision, cpu_kind) = self.resolve_backend();
+        let out = if use_gpu {
+            match GpuHeadlessEngine::new(self.gpu_pref, gpu_precision) {
                 Ok(engine) => engine.render(&req),
                 Err(_) => CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req),
             }
         } else {
-            CpuEngine::new(self.backend.cpu_kind()).render(&req)
+            CpuEngine::new(cpu_kind).render(&req)
         };
 
         match save_rgba_image(&path, out.width, out.height, &out.rgba) {
@@ -788,6 +896,7 @@ impl eframe::App for MandelbrotApp {
             palette: self.palette,
             adaptive_iterations: self.params.adaptive_iterations,
             smooth_coloring: self.params.smooth_coloring,
+            fast_preview: self.fast_preview,
             show_hud: self.show_hud,
             show_perf_panel: self.show_perf_panel,
             show_controls: self.show_controls,
@@ -844,7 +953,7 @@ impl eframe::App for MandelbrotApp {
                     .selected_text(self.backend.display_name())
                     .show_ui(ui, |ui| {
                         for backend in ActiveBackend::ALL {
-                            let enabled = !backend.is_gpu() || self.gpu.is_some();
+                            let enabled = !backend.is_gpu_only() || self.gpu.is_some();
                             if ui
                                 .add_enabled(
                                     enabled,
@@ -857,6 +966,7 @@ impl eframe::App for MandelbrotApp {
                             {
                                 self.backend = backend;
                                 self.history.clear();
+                                self.last_full_res_ms = 0.0;
                                 self.mark_dirty();
                             }
                         }
@@ -896,7 +1006,10 @@ impl eframe::App for MandelbrotApp {
                     }
                 }
                 ui.label(RichText::new(s.shortcuts_hint).small().weak());
-                if self.cpu_pending && !self.backend.is_gpu() {
+                if self.cpu_pending
+                    || self.gpu_in_flight.load(Ordering::SeqCst)
+                    || self.preview_resolution_scale < 1.0
+                {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spinner();
                         ui.label(RichText::new(s.rendering_preview).small());
@@ -976,6 +1089,7 @@ impl eframe::App for MandelbrotApp {
                             self.julia_preview_dirty = true;
                             self.mark_dirty();
                         }
+                        ui.checkbox(&mut self.fast_preview, s.fast_preview);
 
                         if self.params.kind == FractalKind::Mandelbrot {
                             ui.add_space(8.0);
@@ -1105,18 +1219,20 @@ impl eframe::App for MandelbrotApp {
                 let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
 
                 // Mouse interactions
+                let mut actively_moving = response.dragged();
                 if response.dragged() {
                     let delta = response.drag_delta();
                     self.viewport
                         .pan_pixels((delta.x * ppp) as f64, (delta.y * ppp) as f64);
-                    self.mark_dirty();
+                    self.note_interaction();
                 }
                 if response.double_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let px = ((pos.x - rect.left()) * ppp) as f64;
                         let py = ((pos.y - rect.top()) * ppp) as f64;
                         self.viewport.zoom_at_pixel(2.5, px, py);
-                        self.mark_dirty();
+                        self.note_interaction();
+                        actively_moving = true;
                     }
                 }
                 if response.hovered() {
@@ -1127,7 +1243,8 @@ impl eframe::App for MandelbrotApp {
                             let py = ((pos.y - rect.top()) * ppp) as f64;
                             let factor = (1.0025_f64).powf(scroll as f64).clamp(0.5, 2.0);
                             self.viewport.zoom_at_pixel(factor, px, py);
-                            self.mark_dirty();
+                            self.note_interaction();
+                            actively_moving = true;
                         }
                     }
                     if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -1135,9 +1252,12 @@ impl eframe::App for MandelbrotApp {
                         let py = ((pos.y - rect.top()) * ppp) as f64;
                         let c = self.viewport.pixel_to_complex(px, py);
                         self.cursor_complex = Some(c);
-                        if self.params.kind == FractalKind::Mandelbrot
+                        if !actively_moving
+                            && self.params.kind == FractalKind::Mandelbrot
                             && self.julia_preview_enabled
                             && !self.julia_locked
+                            && ((c.re - self.julia_preview_c.re).abs() > 1e-5
+                                || (c.im - self.julia_preview_c.im).abs() > 1e-5)
                         {
                             self.julia_preview_c = c;
                             self.julia_preview_dirty = true;
@@ -1145,30 +1265,49 @@ impl eframe::App for MandelbrotApp {
                     }
                 }
 
+                // Trigger progressive full-resolution refinement once interaction settles.
+                if self.preview_resolution_scale < 1.0 {
+                    if let Some(last_in) = self.last_input_at {
+                        let elapsed = last_in.elapsed();
+                        if elapsed >= Duration::from_millis(120) {
+                            self.mark_dirty();
+                        } else {
+                            ctx.request_repaint_after(
+                                Duration::from_millis(125).saturating_sub(elapsed),
+                            );
+                        }
+                    } else {
+                        self.mark_dirty();
+                    }
+                }
+
                 // Trigger render if needed
                 if self.dirty {
-                    if self.backend.is_gpu() {
+                    let (use_gpu, gpu_precision, cpu_kind) = self.resolve_backend();
+                    let res_scale = self.interactive_res_scale();
+                    if use_gpu {
                         if !self.gpu_in_flight.load(Ordering::SeqCst) {
                             if let Some(mut gpu) = self.gpu.take() {
-                                let req = self.current_request();
+                                let req = self.scaled_request(res_scale);
                                 gpu.render(
                                     &req,
-                                    self.backend.gpu_precision(),
+                                    gpu_precision,
                                     &self.gpu_in_flight,
                                     &self.gpu_timing_tx,
                                     ctx,
                                 );
+                                self.preview_resolution_scale = res_scale;
                                 self.gpu = Some(gpu);
                                 self.dirty = false;
                             }
                         }
                     } else {
-                        self.submit_cpu_job();
+                        self.submit_cpu_job(cpu_kind, res_scale);
                     }
                 }
 
-                // Display texture
-                let tex_id = if self.backend.is_gpu() {
+                // Display whichever texture was most recently rendered (supports seamless SmartAuto switch).
+                let tex_id = if self.last_rendered_is_gpu {
                     self.gpu.as_ref().map(|g| g.egui_tex_id)
                 } else {
                     self.cpu_tex.as_ref().map(|t| t.id())
