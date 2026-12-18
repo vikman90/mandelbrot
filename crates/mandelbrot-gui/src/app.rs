@@ -4,8 +4,8 @@ use egui::{
 };
 use mandelbrot_core::{
     recolor_smooth_iters, save_rgba_image, BenchmarkRow, Complex64, CpuBackendKind, CpuEngine,
-    FractalEngine, FractalKind, FractalParams, FrameHistory, FrameTimings, PaletteId, RenderOutput,
-    RenderRequest, RenderStats, Viewport, BOOKMARKS,
+    FractalEngine, FractalKind, FractalParams, FrameHistory, FrameTimings, PaletteId,
+    PerturbationEngine, RenderOutput, RenderRequest, RenderStats, Viewport, BOOKMARKS,
 };
 use mandelbrot_gpu::{
     GpuAdapterInfo, GpuBackendPreference, GpuHeadlessEngine, GpuPipeline, GpuPrecisionMode,
@@ -23,35 +23,39 @@ use crate::ui::perf_panel;
 /// Selectable compute backend inside the GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ActiveBackend {
-    /// Automatically chooses GPU `f32` for normal zoom and the fastest deep-zoom
-    /// engine (GPU `df64` on discrete GPUs, CPU AVX2+FMA `f64` on integrated GPUs).
+    /// Automatically chooses GPU `f32` for normal zoom, GPU `df64` (discrete) or
+    /// CPU AVX2+FMA `f64` (integrated) for medium deep zoom, and CPU Perturbation
+    /// (`FBig` + `f64 δ`) automatically below `scale = 1e-13`.
     #[default]
     SmartAuto,
     CpuScalar,
     CpuRayon,
     CpuAvx2,
+    CpuPerturbation,
     GpuAuto,
     GpuF32,
     GpuDf64,
 }
 
 impl ActiveBackend {
-    pub const ALL: [ActiveBackend; 7] = [
+    pub const ALL: [ActiveBackend; 8] = [
         ActiveBackend::SmartAuto,
         ActiveBackend::GpuAuto,
         ActiveBackend::GpuF32,
         ActiveBackend::GpuDf64,
         ActiveBackend::CpuAvx2,
+        ActiveBackend::CpuPerturbation,
         ActiveBackend::CpuRayon,
         ActiveBackend::CpuScalar,
     ];
 
     pub fn display_name(self) -> &'static str {
         match self {
-            ActiveBackend::SmartAuto => "Smart Auto (GPU f32 + Deep)",
+            ActiveBackend::SmartAuto => "Smart Auto (f32 / AVX2 / Deep)",
             ActiveBackend::CpuScalar => "CPU Scalar 1T (f64)",
             ActiveBackend::CpuRayon => "CPU Rayon (f64)",
             ActiveBackend::CpuAvx2 => "CPU AVX2+FMA (f64)",
+            ActiveBackend::CpuPerturbation => "CPU Perturbation (Deep FBig)",
             ActiveBackend::GpuAuto => "GPU wgpu Auto (f32/df64)",
             ActiveBackend::GpuF32 => "GPU wgpu Fast (f32)",
             ActiveBackend::GpuDf64 => "GPU wgpu Deep (df64)",
@@ -158,9 +162,15 @@ impl Default for PersistedSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum CpuEngineChoice {
+    Standard(CpuBackendKind),
+    Perturbation,
+}
+
 struct CpuJob {
     generation: u64,
-    backend: CpuBackendKind,
+    backend: CpuEngineChoice,
     request: RenderRequest,
 }
 
@@ -463,8 +473,14 @@ impl MandelbrotApp {
                     if job.generation < worker_gen.load(Ordering::Relaxed) {
                         continue;
                     }
-                    let engine = CpuEngine::new(job.backend);
-                    let output = engine.render(&job.request);
+                    let output = match job.backend {
+                        CpuEngineChoice::Standard(kind) => {
+                            CpuEngine::new(kind).render(&job.request)
+                        }
+                        CpuEngineChoice::Perturbation => {
+                            PerturbationEngine::new().render(&job.request)
+                        }
+                    };
                     if job.generation >= worker_gen.load(Ordering::Relaxed) {
                         let _ = res_tx.send(CpuResult {
                             generation: job.generation,
@@ -539,7 +555,7 @@ impl MandelbrotApp {
 
     fn current_request(&self) -> RenderRequest {
         RenderRequest {
-            viewport: self.viewport,
+            viewport: self.viewport.clone(),
             params: self.params,
             palette: self.palette,
             palette_offset: self.palette_offset,
@@ -561,32 +577,64 @@ impl MandelbrotApp {
         req
     }
 
-    /// Resolves `(use_gpu, gpu_precision, cpu_kind)` for the current viewport and backend setting.
-    fn resolve_backend(&self) -> (bool, GpuPrecisionMode, CpuBackendKind) {
+    /// Resolves `(use_gpu, gpu_precision, cpu_choice)` for the current viewport and backend setting.
+    fn resolve_backend(&self) -> (bool, GpuPrecisionMode, CpuEngineChoice) {
         match self.backend {
             ActiveBackend::SmartAuto => {
+                if self.viewport.needs_deep_precision() {
+                    return (false, GpuPrecisionMode::Auto, CpuEngineChoice::Perturbation);
+                }
                 if let Some(gpu) = &self.gpu {
                     if self.viewport.scale >= 4e-7 {
-                        (true, GpuPrecisionMode::F32, CpuBackendKind::SimdAvx2Rayon)
+                        (
+                            true,
+                            GpuPrecisionMode::F32,
+                            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                        )
                     } else if gpu.info.device_type == "DiscreteGpu" {
-                        (true, GpuPrecisionMode::Df64, CpuBackendKind::SimdAvx2Rayon)
+                        (
+                            true,
+                            GpuPrecisionMode::Df64,
+                            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                        )
                     } else {
-                        (false, GpuPrecisionMode::Auto, CpuBackendKind::SimdAvx2Rayon)
+                        (
+                            false,
+                            GpuPrecisionMode::Auto,
+                            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                        )
                     }
                 } else {
-                    (false, GpuPrecisionMode::Auto, CpuBackendKind::SimdAvx2Rayon)
+                    (
+                        false,
+                        GpuPrecisionMode::Auto,
+                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                    )
                 }
+            }
+            ActiveBackend::CpuPerturbation => {
+                (false, GpuPrecisionMode::Auto, CpuEngineChoice::Perturbation)
             }
             ActiveBackend::GpuAuto | ActiveBackend::GpuF32 | ActiveBackend::GpuDf64 => {
                 if self.gpu.is_some() {
-                    (true, self.backend.gpu_precision(), self.backend.cpu_kind())
+                    (
+                        true,
+                        self.backend.gpu_precision(),
+                        CpuEngineChoice::Standard(self.backend.cpu_kind()),
+                    )
                 } else {
-                    (false, GpuPrecisionMode::Auto, CpuBackendKind::SimdAvx2Rayon)
+                    (
+                        false,
+                        GpuPrecisionMode::Auto,
+                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                    )
                 }
             }
-            ActiveBackend::CpuScalar | ActiveBackend::CpuRayon | ActiveBackend::CpuAvx2 => {
-                (false, GpuPrecisionMode::Auto, self.backend.cpu_kind())
-            }
+            ActiveBackend::CpuScalar | ActiveBackend::CpuRayon | ActiveBackend::CpuAvx2 => (
+                false,
+                GpuPrecisionMode::Auto,
+                CpuEngineChoice::Standard(self.backend.cpu_kind()),
+            ),
         }
     }
 
@@ -634,7 +682,7 @@ impl MandelbrotApp {
             return;
         }
         if self.params.kind == FractalKind::Mandelbrot && kind == FractalKind::Julia {
-            self.saved_mandelbrot_viewport = Some(self.viewport);
+            self.saved_mandelbrot_viewport = Some(self.viewport.clone());
         }
         self.params.kind = kind;
         self.viewport = if kind == FractalKind::Mandelbrot {
@@ -653,11 +701,11 @@ impl MandelbrotApp {
         self.mark_dirty();
     }
 
-    fn submit_cpu_job(&mut self, cpu_kind: CpuBackendKind, res_scale: f32) {
+    fn submit_cpu_job(&mut self, cpu_choice: CpuEngineChoice, res_scale: f32) {
         let gen = self.cpu_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.cpu_tx.send(CpuJob {
             generation: gen,
-            backend: cpu_kind,
+            backend: cpu_choice,
             request: self.scaled_request(res_scale),
         });
         self.preview_resolution_scale = res_scale;
@@ -939,14 +987,17 @@ impl MandelbrotApp {
             ..self.current_request()
         };
 
-        let (use_gpu, gpu_precision, cpu_kind) = self.resolve_backend();
+        let (use_gpu, gpu_precision, cpu_choice) = self.resolve_backend();
         let out = if use_gpu {
             match GpuHeadlessEngine::new(self.gpu_pref, gpu_precision) {
                 Ok(engine) => engine.render(&req),
                 Err(_) => CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req),
             }
         } else {
-            CpuEngine::new(cpu_kind).render(&req)
+            match cpu_choice {
+                CpuEngineChoice::Standard(kind) => CpuEngine::new(kind).render(&req),
+                CpuEngineChoice::Perturbation => PerturbationEngine::new().render(&req),
+            }
         };
 
         match save_rgba_image(&path, out.width, out.height, &out.rgba) {
@@ -978,6 +1029,20 @@ impl MandelbrotApp {
                 if matches!(kind, CpuBackendKind::ScalarSingleThread) {
                     baseline_ms = out.stats.timings.total_ms.max(0.001);
                 }
+                rows.push(BenchmarkRow {
+                    backend: out.stats.backend_name.clone(),
+                    precision: out.stats.precision_label.clone(),
+                    total_ms: out.stats.timings.total_ms,
+                    compute_ms: out.stats.timings.compute_ms,
+                    color_ms: out.stats.timings.color_ms,
+                    megapixels_per_sec: out.stats.megapixels_per_sec(),
+                    giga_iters_per_sec: out.stats.giga_iters_per_sec(),
+                    speedup: baseline_ms / out.stats.timings.total_ms.max(0.001),
+                });
+            }
+
+            if req.viewport.needs_deep_precision() {
+                let out = PerturbationEngine::new().render(&req);
                 rows.push(BenchmarkRow {
                     backend: out.stats.backend_name.clone(),
                     precision: out.stats.precision_label.clone(),
