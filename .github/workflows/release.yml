@@ -57,8 +57,21 @@ jobs:
           Copy-Item target/${{ matrix.target }}/release/mandelbrot-cli.exe dist/
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE dist/
           Compress-Archive -Path dist/* -DestinationPath mandelbrot-${{ github.ref_name }}-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: mandelbrot-${{ github.ref_name }}-${{ matrix.target }}.*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            mandelbrot-${{ github.ref_name }}-${{ matrix.target }}.*
+          files: artifacts/*
