@@ -149,13 +149,17 @@ Force a specific graphics API (useful for benchmarking or older GPUs like Intel 
 | Left-drag | Pan viewport |
 | Mouse wheel | Smooth zoom toward cursor |
 | Double-click | Center & zoom in 2.5× |
-| `A` / `+` and `Z` / `-` | Zoom in / out (preserving 2014 shortcuts) |
-| Arrow keys / `WASD` | Pan continuously |
+| `WASD` / Arrow keys | Pan continuously |
+| `E` / `+` / `=` / `PageUp` | Zoom in |
+| `Q` / `-` / `PageDown` | Zoom out |
+| `Shift` (hold) | **3× turbo speed** (pan, keyboard zoom & mouse wheel) |
+| `Ctrl` (hold) | **0.25× precision** (pan, keyboard zoom & mouse wheel) |
 | `Space` | Lock / unlock Julia preview parameter `c` |
 | `1` – `9` | Switch palette |
 | `R` | Reset view |
 | `P` | Toggle Performance Analyzer panel |
 | `H` | Toggle telemetry HUD |
+| `F1` | Toggle controls & shortcuts help dialog |
 | `F11` / `Esc` | Toggle / exit fullscreen |
 
 ---

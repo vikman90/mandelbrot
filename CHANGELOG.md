@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Ergonomic controls & speed modifiers**:
+  - Unified `WASD` + Arrow keys for panning (removing the `A` zoom conflict) and assigned `E`/`Q` (alongside `+`/`-` and `PageUp`/`PageDown`) to zoom in/out.
+  - Added `Shift` (3× turbo) and `Ctrl` (0.25× precision) modifiers for both keyboard pan/zoom and mouse-wheel zoom.
+  - Added localized `F1` / `?` controls & shortcuts help dialog (EN/ES/IT).
 - **Deep-zoom & GPU latency optimizations**:
   - Optimized `df64` WGSL shader with presplit multiply/square helpers (6 → 2 `df_split` calls/iter), `df_add_fast`/`df_sub_fast`, and Brent periodicity detection (~26–28% faster on Intel UHD 750 with identical `0.16` mean RGB diff vs CPU `f64`).
   - Tightened `GpuPrecisionMode::Auto` switch threshold from `2e-6` to `4e-7`.
