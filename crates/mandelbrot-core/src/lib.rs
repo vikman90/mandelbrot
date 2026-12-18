@@ -472,6 +472,39 @@ mod tests {
     }
 
     #[test]
+    fn perturbation_no_false_periodicity_at_e25() {
+        let bm = find_bookmark("deep-seahorse-e25").expect("deep-seahorse-e25");
+        let req = RenderRequest {
+            viewport: bm.to_viewport(32, 18),
+            params: FractalParams {
+                max_iterations: 16_000,
+                adaptive_iterations: false,
+                ..bm.to_params()
+            },
+            palette: bm.palette,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let out = PerturbationEngine::new().render(&req);
+        assert_eq!(
+            out.stats.periodicity_skipped, 0,
+            "fixed-tolerance periodicity check falsely triggered at 1e-25"
+        );
+        let escaped = out
+            .smooth_iters
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|&&v| v >= 0.0)
+            .count();
+        assert!(
+            escaped as u64 > out.stats.pixels() / 2,
+            "expected most pixels at deep-seahorse-e25 to escape, got {escaped}/{}",
+            out.stats.pixels()
+        );
+    }
+
+    #[test]
     fn frame_history_and_benchmark_exporters() {
         let mut hist = FrameHistory::new(4);
         for ms in [10.0, 20.0, 30.0, 40.0, 50.0] {

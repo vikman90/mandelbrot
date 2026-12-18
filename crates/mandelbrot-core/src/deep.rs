@@ -337,6 +337,7 @@ impl FractalEngine for PerturbationEngine {
                         effective_max_iter,
                         escape_sq,
                         smooth,
+                        scale >= 1e-12,
                         &mut rc,
                     );
                 }
@@ -399,6 +400,7 @@ fn eval_pixel_perturbation(
     max_iter: u32,
     escape_sq: f64,
     smooth: bool,
+    allow_period_check: bool,
     counters: &mut RowCounters,
 ) -> f32 {
     let last_ref = ref_orbit.len().saturating_sub(1);
@@ -415,7 +417,9 @@ fn eval_pixel_perturbation(
     let mut old_zi = 0.0f64;
     let mut period = 0u32;
     let mut next_period = 16u32;
-    let check_period = max_iter >= 64 && kind != FractalKind::BurningShip;
+    // Fixed f64 tolerance (1e-13) falsely marks deep-zoom orbits (scale < 1e-12) as
+    // periodic when they transiently pass near a previous point before escaping.
+    let check_period = allow_period_check && max_iter >= 64 && kind != FractalKind::BurningShip;
     let tol = 1e-13;
 
     for iter in 0..max_iter {

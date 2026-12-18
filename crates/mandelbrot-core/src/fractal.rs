@@ -107,7 +107,7 @@ impl FractalParams {
         if self.adaptive_iterations {
             adaptive_max_iter(scale, width, self.max_iterations)
         } else {
-            self.max_iterations.clamp(16, 16_384)
+            self.max_iterations.clamp(16, 65_536)
         }
     }
 
@@ -129,7 +129,7 @@ pub fn adaptive_max_iter(scale: f64, width: u32, base_max: u32) -> u32 {
     let base_scale = 3.5 / width.max(1) as f64;
     let zoom = (base_scale / scale.max(f64::MIN_POSITIVE)).max(1.0);
     let bonus = (zoom.log10().max(0.0) * 140.0) as u32;
-    base_max.saturating_add(bonus).clamp(64, 16_384)
+    base_max.saturating_add(bonus).clamp(64, 65_536)
 }
 
 /// Analytical interior test for the Mandelbrot main cardioid and period-2 bulb.
