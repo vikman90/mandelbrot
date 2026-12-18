@@ -87,7 +87,7 @@ impl FromStr for GpuBackendPreference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum GpuPrecisionMode {
-    /// Uses fast `f32` until `scale < 2e-6`, then transparently switches to `df64`.
+    /// Uses fast `f32` until `scale < 4e-7`, then transparently switches to `df64`.
     #[default]
     Auto,
     /// Forces native 32-bit float (`f32`). Fastest on Intel HD and RTX GPUs.
@@ -101,7 +101,7 @@ impl GpuPrecisionMode {
     #[inline]
     pub fn should_use_df64(self, scale: f64) -> bool {
         match self {
-            GpuPrecisionMode::Auto => scale < 2e-6,
+            GpuPrecisionMode::Auto => scale < 4e-7,
             GpuPrecisionMode::F32 => false,
             GpuPrecisionMode::Df64 => true,
         }

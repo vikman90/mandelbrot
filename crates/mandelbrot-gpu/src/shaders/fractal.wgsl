@@ -85,6 +85,15 @@ fn df_sub(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return df_add(a, vec2<f32>(-b.x, -b.y));
 }
 
+fn df_add_fast(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let s = df_two_sum(a.x, b.x);
+    return df_quick_two_sum(s.x, s.y + a.y + b.y);
+}
+
+fn df_sub_fast(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return df_add_fast(a, vec2<f32>(-b.x, -b.y));
+}
+
 fn df_split(a: f32) -> vec2<f32> {
     let c = (4097.0 * a) * u.one;
     let a_big = (c - a) * u.one;
@@ -99,6 +108,22 @@ fn df_two_prod(a: f32, b: f32) -> vec2<f32> {
     let sb = df_split(b);
     let err = (((((sa.x * sb.x - p) * u.one) + sa.x * sb.y) * u.one + sa.y * sb.x) * u.one + sa.y * sb.y) * u.one;
     return vec2<f32>(p, err);
+}
+
+fn df_mul_presplit(a: vec2<f32>, sa: vec2<f32>, b: vec2<f32>, sb: vec2<f32>) -> vec2<f32> {
+    let p = (a.x * b.x) * u.one;
+    let err = (((((sa.x * sb.x - p) * u.one) + sa.x * sb.y) * u.one + sa.y * sb.x) * u.one + sa.y * sb.y) * u.one;
+    let e = err + (a.x * b.y + a.y * b.x);
+    return df_quick_two_sum(p, e);
+}
+
+fn df_sqr_presplit(a: vec2<f32>, sa: vec2<f32>) -> vec2<f32> {
+    let p = (a.x * a.x) * u.one;
+    let xy = sa.x * sa.y;
+    let err = ((((sa.x * sa.x - p) * u.one) + (xy + xy)) * u.one + sa.y * sa.y) * u.one;
+    let axay = a.x * a.y;
+    let e = err + (axay + axay);
+    return df_quick_two_sum(p, e);
 }
 
 fn df_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -203,27 +228,58 @@ fn eval_df64(px: f32, py: f32) -> f32 {
         c_im = vec2<f32>(u.julia_im_hi, u.julia_im_lo);
     }
 
-    var zr2 = df_mul(zr, zr);
-    var zi2 = df_mul(zi, zi);
+    var szr = df_split(zr.x);
+    var szi = df_split(zi.x);
+    var zr2 = df_sqr_presplit(zr, szr);
+    var zi2 = df_sqr_presplit(zi, szi);
+
+    // Brent's power-of-2 cycle detection for deep interior points.
+    var old_zr = zr;
+    var old_zi = zi;
+    var period = 0u;
+    var next_period = 16u;
+    let check_period = u.max_iter >= 64u;
+    let tol = 1e-12;
+
     for (var iter = 0u; iter < u.max_iter; iter = iter + 1u) {
         let mag_sq = zr2.x + zi2.x;
         if (mag_sq > u.escape_sq) {
             return smooth_value(iter, mag_sq);
         }
 
-        let nr = df_add(df_sub(zr2, zi2), c_re);
+        let nr = df_add_fast(df_sub_fast(zr2, zi2), c_re);
         var prod = vec2<f32>(0.0, 0.0);
         if (u.fractal_kind == 2u) {
-            prod = df_mul(df_abs(zr), df_abs(zi));
+            let azr = df_abs(zr);
+            let azi = df_abs(zi);
+            let sazr = select(szr, vec2<f32>(-szr.x, -szr.y), zr.x < 0.0 || (zr.x == 0.0 && zr.y < 0.0));
+            let sazi = select(szi, vec2<f32>(-szi.x, -szi.y), zi.x < 0.0 || (zi.x == 0.0 && zi.y < 0.0));
+            prod = df_mul_presplit(azr, sazr, azi, sazi);
         } else {
-            prod = df_mul(zr, zi);
+            prod = df_mul_presplit(zr, szr, zi, szi);
         }
-        let ni = df_add(vec2<f32>(prod.x * 2.0, prod.y * 2.0), c_im);
+        let ni = df_add_fast(vec2<f32>(prod.x * 2.0, prod.y * 2.0), c_im);
 
         zr = nr;
         zi = ni;
-        zr2 = df_mul(zr, zr);
-        zi2 = df_mul(zi, zi);
+        if (check_period) {
+            let dr = abs(zr.x - old_zr.x) + abs(zr.y - old_zr.y);
+            let di = abs(zi.x - old_zi.x) + abs(zi.y - old_zi.y);
+            if (dr < tol && di < tol) {
+                return -1.0;
+            }
+            period = period + 1u;
+            if (period >= next_period) {
+                old_zr = zr;
+                old_zi = zi;
+                period = 0u;
+                next_period = next_period * 2u;
+            }
+        }
+        szr = df_split(zr.x);
+        szi = df_split(zi.x);
+        zr2 = df_sqr_presplit(zr, szr);
+        zi2 = df_sqr_presplit(zi, szi);
     }
     return -1.0;
 }
