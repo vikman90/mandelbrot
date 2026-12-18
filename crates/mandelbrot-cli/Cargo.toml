@@ -1,0 +1,18 @@
+[package]
+name = "mandelbrot-cli"
+description = "Headless CLI fractal renderer and multi-backend performance benchmarker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mandelbrot-cli"
+path = "src/main.rs"
+
+[dependencies]
+mandelbrot-core = { path = "../mandelbrot-core" }
+mandelbrot-gpu = { path = "../mandelbrot-gpu" }
+clap.workspace = true
