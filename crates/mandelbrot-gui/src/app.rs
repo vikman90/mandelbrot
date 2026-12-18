@@ -713,7 +713,6 @@ impl MandelbrotApp {
                 1.0
             };
             let pan_speed = 420.0 * dt * speed_mult;
-            let zoom_rate = 2.4_f64.powf(dt * speed_mult);
 
             if i.key_down(Key::ArrowLeft) || i.key_down(Key::A) {
                 self.viewport.pan_pixels(pan_speed, 0.0);
@@ -729,26 +728,6 @@ impl MandelbrotApp {
             }
             if i.key_down(Key::ArrowDown) || i.key_down(Key::S) {
                 self.viewport.pan_pixels(0.0, -pan_speed);
-                changed = true;
-            }
-            if i.key_down(Key::E)
-                || i.key_down(Key::Plus)
-                || i.key_down(Key::Equals)
-                || i.key_down(Key::PageUp)
-            {
-                self.viewport.zoom_at_pixel(
-                    zoom_rate,
-                    self.viewport.width as f64 * 0.5,
-                    self.viewport.height as f64 * 0.5,
-                );
-                changed = true;
-            }
-            if i.key_down(Key::Q) || i.key_down(Key::Minus) || i.key_down(Key::PageDown) {
-                self.viewport.zoom_at_pixel(
-                    1.0 / zoom_rate,
-                    self.viewport.width as f64 * 0.5,
-                    self.viewport.height as f64 * 0.5,
-                );
                 changed = true;
             }
             if i.key_pressed(Key::R) {
@@ -1255,7 +1234,7 @@ impl eframe::App for MandelbrotApp {
                     }
                 }
                 if response.hovered() {
-                    let (scroll, wheel_mult) = ctx.input(|i| {
+                    let (scroll, speed_mult, zoom_in, zoom_out, hover_pos) = ctx.input(|i| {
                         let mult = if i.modifiers.shift {
                             3.0
                         } else if i.modifiers.ctrl || i.modifiers.command {
@@ -1263,23 +1242,40 @@ impl eframe::App for MandelbrotApp {
                         } else {
                             1.0
                         };
-                        (i.smooth_scroll_delta.y, mult)
+                        let z_in = i.key_down(Key::E)
+                            || i.key_down(Key::Plus)
+                            || i.key_down(Key::Equals)
+                            || i.key_down(Key::PageUp);
+                        let z_out = i.key_down(Key::Q)
+                            || i.key_down(Key::Minus)
+                            || i.key_down(Key::PageDown);
+                        (
+                            i.smooth_scroll_delta.y,
+                            mult,
+                            z_in,
+                            z_out,
+                            i.pointer.hover_pos(),
+                        )
                     });
-                    if scroll.abs() > 0.1 {
-                        if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                            let px = ((pos.x - rect.left()) * ppp) as f64;
-                            let py = ((pos.y - rect.top()) * ppp) as f64;
+                    if let Some(pos) = hover_pos {
+                        let px = ((pos.x - rect.left()) * ppp) as f64;
+                        let py = ((pos.y - rect.top()) * ppp) as f64;
+                        if scroll.abs() > 0.1 {
                             let factor = (1.0025_f64)
-                                .powf(scroll as f64 * wheel_mult)
+                                .powf(scroll as f64 * speed_mult)
                                 .clamp(0.25, 4.0);
                             self.viewport.zoom_at_pixel(factor, px, py);
                             self.note_interaction();
                             actively_moving = true;
                         }
-                    }
-                    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                        let px = ((pos.x - rect.left()) * ppp) as f64;
-                        let py = ((pos.y - rect.top()) * ppp) as f64;
+                        if zoom_in != zoom_out {
+                            let zoom_rate = 2.4_f64.powf(dt * speed_mult);
+                            let factor = if zoom_in { zoom_rate } else { 1.0 / zoom_rate };
+                            self.viewport.zoom_at_pixel(factor, px, py);
+                            self.note_interaction();
+                            actively_moving = true;
+                            ctx.request_repaint();
+                        }
                         let c = self.viewport.pixel_to_complex(px, py);
                         self.cursor_complex = Some(c);
                         if !actively_moving

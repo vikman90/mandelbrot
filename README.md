@@ -150,8 +150,8 @@ Force a specific graphics API (useful for benchmarking or older GPUs like Intel 
 | Mouse wheel | Smooth zoom toward cursor |
 | Double-click | Center & zoom in 2.5× |
 | `WASD` / Arrow keys | Pan continuously |
-| `E` / `+` / `=` / `PageUp` | Zoom in |
-| `Q` / `-` / `PageDown` | Zoom out |
+| `E` / `+` / `=` / `PageUp` | Zoom in toward cursor (when hovering canvas) |
+| `Q` / `-` / `PageDown` | Zoom out toward cursor (when hovering canvas) |
 | `Shift` (hold) | **3× turbo speed** (pan, keyboard zoom & mouse wheel) |
 | `Ctrl` (hold) | **0.25× precision** (pan, keyboard zoom & mouse wheel) |
 | `Space` | Lock / unlock Julia preview parameter `c` |
