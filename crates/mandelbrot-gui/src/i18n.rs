@@ -157,7 +157,7 @@ static EN: Strings = Strings {
     status_saved: "Saved",
     status_export_error: "Export failed",
     help_title: "Controls & Shortcuts",
-    help_body: "Mouse:\n  Left drag — Pan\n  Wheel — Smooth zoom toward cursor\n  Double-click — Center & zoom in 2.5x\n\nKeyboard:\n  WASD / Arrow keys — Pan\n  E / + / = / PageUp — Zoom in toward cursor (canvas hover)\n  Q / - / PageDown — Zoom out toward cursor (canvas hover)\n  Shift (hold) — 3x turbo speed (pan & zoom)\n  Ctrl (hold) — 0.25x precision (pan & zoom)\n  Space — Lock / unlock Julia parameter c\n  1 - 9 — Switch palette\n  R — Reset view\n  P — Toggle Performance panel\n  H — Toggle HUD\n  F1 — Toggle this help dialog\n  F11 / Esc — Toggle / exit fullscreen",
+    help_body: "Mouse:\n  Left drag — Pan\n  Wheel — Smooth zoom toward cursor\n  Double-click — Center & zoom in 2.5x\n\nKeyboard:\n  WASD / Arrow keys — Pan\n  E / + / = / PageUp — Zoom in toward cursor (canvas hover)\n  Q / - / PageDown — Zoom out toward cursor (canvas hover)\n  Shift (hold) — 3x turbo speed (pan & zoom)\n  Ctrl (hold) — 0.25x precision (pan & zoom)\n  Space — Lock / unlock Julia parameter c\n  1 - 6 — Switch palette\n  R — Reset view\n  P — Toggle Performance panel\n  H — Toggle HUD\n  F1 — Toggle this help dialog\n  F11 / Esc — Toggle / exit fullscreen",
 };
 
 static ES: Strings = Strings {
@@ -209,7 +209,7 @@ static ES: Strings = Strings {
     status_saved: "Guardado",
     status_export_error: "Error al exportar",
     help_title: "Controles y atajos",
-    help_body: "Ratón:\n  Arrastrar (izq.) — Mover vista\n  Rueda — Zoom suave hacia el cursor\n  Doble clic — Centrar y acercar 2.5x\n\nTeclado:\n  WASD / Flechas — Mover vista\n  E / + / = / RePág — Acercar zoom al cursor (sobre el lienzo)\n  Q / - / AvPág — Alejar zoom al cursor (sobre el lienzo)\n  Shift (mantener) — Velocidad turbo 3x (mover y zoom)\n  Ctrl (mantener) — Precisión 0.25x (mover y zoom)\n  Espacio — Fijar / soltar c de Julia\n  1 - 9 — Cambiar paleta\n  R — Restablecer vista\n  P — Mostrar / ocultar panel de rendimiento\n  H — Mostrar / ocultar HUD\n  F1 — Mostrar / ocultar esta ayuda\n  F11 / Esc — Pantalla completa / salir",
+    help_body: "Ratón:\n  Arrastrar (izq.) — Mover vista\n  Rueda — Zoom suave hacia el cursor\n  Doble clic — Centrar y acercar 2.5x\n\nTeclado:\n  WASD / Flechas — Mover vista\n  E / + / = / RePág — Acercar zoom al cursor (sobre el lienzo)\n  Q / - / AvPág — Alejar zoom al cursor (sobre el lienzo)\n  Shift (mantener) — Velocidad turbo 3x (mover y zoom)\n  Ctrl (mantener) — Precisión 0.25x (mover y zoom)\n  Espacio — Fijar / soltar c de Julia\n  1 - 6 — Cambiar paleta\n  R — Restablecer vista\n  P — Mostrar / ocultar panel de rendimiento\n  H — Mostrar / ocultar HUD\n  F1 — Mostrar / ocultar esta ayuda\n  F11 / Esc — Pantalla completa / salir",
 };
 
 static IT: Strings = Strings {
@@ -261,7 +261,7 @@ static IT: Strings = Strings {
     status_saved: "Salvato",
     status_export_error: "Errore di esportazione",
     help_title: "Controlli e scorciatoie",
-    help_body: "Mouse:\n  Trascina (sx) — Sposta vista\n  Rotella — Zoom fluido verso il cursore\n  Doppio clic — Centra e ingrandisci 2.5x\n\nTastiera:\n  WASD / Frecce — Sposta vista\n  E / + / = / PagSu — Ingrandisci verso il cursore (sull'area)\n  Q / - / PagGiù — Riduci verso il cursore (sull'area)\n  Shift (tieni) — Velocità turbo 3x (sposta e zoom)\n  Ctrl (tieni) — Precisione 0.25x (sposta e zoom)\n  Spazio — Blocca / sblocca c di Julia\n  1 - 9 — Cambia tavolozza\n  R — Reimposta vista\n  P — Mostra / nascondi pannello prestazioni\n  H — Mostra / nascondi HUD\n  F1 — Mostra / nascondi questa guida\n  F11 / Esc — Schermo intero / esci",
+    help_body: "Mouse:\n  Trascina (sx) — Sposta vista\n  Rotella — Zoom fluido verso il cursore\n  Doppio clic — Centra e ingrandisci 2.5x\n\nTastiera:\n  WASD / Frecce — Sposta vista\n  E / + / = / PagSu — Ingrandisci verso il cursore (sull'area)\n  Q / - / PagGiù — Riduci verso il cursore (sull'area)\n  Shift (tieni) — Velocità turbo 3x (sposta e zoom)\n  Ctrl (tieni) — Precisione 0.25x (sposta e zoom)\n  Spazio — Blocca / sblocca c di Julia\n  1 - 6 — Cambia tavolozza\n  R — Reimposta vista\n  P — Mostra / nascondi pannello prestazioni\n  H — Mostra / nascondi HUD\n  F1 — Mostra / nascondi questa guida\n  F11 / Esc — Schermo intero / esci",
 };
 
 #[cfg(test)]

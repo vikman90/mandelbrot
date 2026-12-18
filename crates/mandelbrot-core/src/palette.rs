@@ -5,16 +5,10 @@ use std::str::FromStr;
 /// Number of entries in every precomputed RGBA palette lookup table.
 pub const LUT_SIZE: usize = 1024;
 
-/// Built-in color palettes, including the 3 classic 2014 presets.
+/// Built-in color palettes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PaletteId {
-    /// Original 2014 Palette 1: visible wavelength spectrum (380-780 nm).
-    ClassicSpectrum,
-    /// Original 2014 Palette 2: warm copper ramp.
-    ClassicCopper,
-    /// Original 2014 Palette 3: cool ocean blue ramp.
-    ClassicOcean,
     /// High-contrast blue/gold/white gradient inspired by Ultra Fractal.
     #[default]
     UltraFractal,
@@ -31,10 +25,7 @@ pub enum PaletteId {
 }
 
 impl PaletteId {
-    pub const ALL: [PaletteId; 9] = [
-        PaletteId::ClassicSpectrum,
-        PaletteId::ClassicCopper,
-        PaletteId::ClassicOcean,
+    pub const ALL: [PaletteId; 6] = [
         PaletteId::UltraFractal,
         PaletteId::Inferno,
         PaletteId::Viridis,
@@ -45,9 +36,6 @@ impl PaletteId {
 
     pub fn slug(self) -> &'static str {
         match self {
-            PaletteId::ClassicSpectrum => "classic-spectrum",
-            PaletteId::ClassicCopper => "classic-copper",
-            PaletteId::ClassicOcean => "classic-ocean",
             PaletteId::UltraFractal => "ultra-fractal",
             PaletteId::Inferno => "inferno",
             PaletteId::Viridis => "viridis",
@@ -59,9 +47,6 @@ impl PaletteId {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            PaletteId::ClassicSpectrum => "Classic Spectrum (2014)",
-            PaletteId::ClassicCopper => "Classic Copper (2014)",
-            PaletteId::ClassicOcean => "Classic Ocean (2014)",
             PaletteId::UltraFractal => "Ultra Fractal",
             PaletteId::Inferno => "Inferno",
             PaletteId::Viridis => "Viridis",
@@ -74,32 +59,11 @@ impl PaletteId {
     /// Builds the precomputed 1024-entry RGBA lookup table for this palette.
     pub fn build_lut(self) -> PaletteLut {
         let mut entries = [[0u8; 4]; LUT_SIZE];
-        let interior_color = match self {
-            PaletteId::ClassicSpectrum => [48, 0, 0, 255],
-            PaletteId::ClassicCopper => [30, 8, 0, 255],
-            PaletteId::ClassicOcean => [0, 32, 0, 255],
-            _ => [0, 0, 0, 255],
-        };
+        let interior_color = [0, 0, 0, 255];
 
         for (i, slot) in entries.iter_mut().enumerate() {
             let t = i as f64 / (LUT_SIZE - 1) as f64;
             *slot = match self {
-                PaletteId::ClassicSpectrum => rgb_from_wavelength(380.0 + t * 400.0),
-                PaletteId::ClassicCopper => {
-                    let v = 1.0 - t;
-                    [
-                        ((v * 195.0) + 60.0).clamp(0.0, 255.0) as u8,
-                        ((v * 195.0) + 17.0).clamp(0.0, 255.0) as u8,
-                        (v * 195.0).clamp(0.0, 255.0) as u8,
-                        255,
-                    ]
-                }
-                PaletteId::ClassicOcean => [
-                    (127.0 - t * 127.5).clamp(0.0, 255.0) as u8,
-                    (127.0 - t * 63.75).clamp(0.0, 255.0) as u8,
-                    (255.0 - t * 255.0).clamp(0.0, 255.0) as u8,
-                    255,
-                ],
                 PaletteId::UltraFractal => sample_stops(
                     t,
                     &[
@@ -185,15 +149,12 @@ impl FromStr for PaletteId {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "classic-spectrum" | "classic1" | "spectrum" | "1" => Ok(PaletteId::ClassicSpectrum),
-            "classic-copper" | "classic2" | "copper" | "2" => Ok(PaletteId::ClassicCopper),
-            "classic-ocean" | "classic3" | "ocean" | "3" => Ok(PaletteId::ClassicOcean),
-            "ultra-fractal" | "ultra" | "4" => Ok(PaletteId::UltraFractal),
-            "inferno" | "5" => Ok(PaletteId::Inferno),
-            "viridis" | "6" => Ok(PaletteId::Viridis),
-            "turbo" | "7" => Ok(PaletteId::Turbo),
-            "electric" | "8" => Ok(PaletteId::Electric),
-            "monochrome" | "mono" | "gray" | "grey" | "9" => Ok(PaletteId::Monochrome),
+            "ultra-fractal" | "ultra" | "1" => Ok(PaletteId::UltraFractal),
+            "inferno" | "2" => Ok(PaletteId::Inferno),
+            "viridis" | "3" => Ok(PaletteId::Viridis),
+            "turbo" | "4" => Ok(PaletteId::Turbo),
+            "electric" | "5" => Ok(PaletteId::Electric),
+            "monochrome" | "mono" | "gray" | "grey" | "6" => Ok(PaletteId::Monochrome),
             other => Err(format!("unknown palette '{other}'")),
         }
     }
@@ -252,51 +213,6 @@ impl PaletteLut {
 #[inline(always)]
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8
-}
-
-/// Faithful port of the original 2014 `rgbFromWaveLength()` in `thread.cpp`.
-pub fn rgb_from_wavelength(wave: f64) -> [u8; 4] {
-    let mut r = 0.0;
-    let mut g = 0.0;
-    let mut b = 0.0;
-
-    if (380.0..=440.0).contains(&wave) {
-        r = -(wave - 440.0) / (440.0 - 380.0);
-        b = 1.0;
-    } else if (440.0..=490.0).contains(&wave) {
-        g = (wave - 440.0) / (490.0 - 440.0);
-        b = 1.0;
-    } else if (490.0..=510.0).contains(&wave) {
-        g = 1.0;
-        b = -(wave - 510.0) / (510.0 - 490.0);
-    } else if (510.0..=580.0).contains(&wave) {
-        r = (wave - 510.0) / (580.0 - 510.0);
-        g = 1.0;
-    } else if (580.0..=645.0).contains(&wave) {
-        r = 1.0;
-        g = -(wave - 645.0) / (645.0 - 580.0);
-    } else if (645.0..=780.0).contains(&wave) {
-        r = 1.0;
-    }
-
-    let s = if wave > 700.0 {
-        0.3 + 0.7 * (780.0 - wave) / (780.0 - 700.0)
-    } else if wave < 420.0 {
-        0.3 + 0.7 * (wave - 380.0) / (420.0 - 380.0)
-    } else {
-        1.0
-    };
-
-    r = (r * s).powf(0.8);
-    g = (g * s).powf(0.8);
-    b = (b * s).powf(0.8);
-
-    [
-        (r * 255.0).clamp(0.0, 255.0) as u8,
-        (g * 255.0).clamp(0.0, 255.0) as u8,
-        (b * 255.0).clamp(0.0, 255.0) as u8,
-        255,
-    ]
 }
 
 fn sample_stops(t: f64, stops: &[(f64, [u8; 3])]) -> [u8; 4] {

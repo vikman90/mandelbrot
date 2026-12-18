@@ -896,7 +896,7 @@ impl MandelbrotApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 }
             }
-            // Digit keys 1..=9 switch palettes quickly.
+            // Digit keys 1..=6 switch palettes quickly.
             for (idx, &key) in [
                 Key::Num1,
                 Key::Num2,
@@ -904,9 +904,6 @@ impl MandelbrotApp {
                 Key::Num4,
                 Key::Num5,
                 Key::Num6,
-                Key::Num7,
-                Key::Num8,
-                Key::Num9,
             ]
             .iter()
             .enumerate()

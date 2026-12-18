@@ -24,7 +24,7 @@ pub use metrics::{
     export_csv, export_json, format_markdown_table, BenchmarkRow, FrameHistory, FrameTimings,
     HistorySummary, RenderStats,
 };
-pub use palette::{rgb_from_wavelength, PaletteId, PaletteLut, LUT_SIZE};
+pub use palette::{PaletteId, PaletteLut, LUT_SIZE};
 pub use viewport::Viewport;
 
 #[cfg(test)]
@@ -161,21 +161,15 @@ mod tests {
     }
 
     #[test]
-    fn all_palettes_build_valid_luts_and_classic_matches_2014() {
+    fn all_palettes_build_valid_luts() {
         for &id in &PaletteId::ALL {
             let lut = id.build_lut();
             assert_eq!(lut.entries.len(), LUT_SIZE);
             assert_eq!(lut.as_rgba_bytes().len(), LUT_SIZE * 4);
+            assert_eq!(lut.interior_color, [0, 0, 0, 255]);
             let interior = lut.sample(-1.0, 256, 0.0, 1.0);
             assert_eq!(interior, lut.interior_color);
         }
-        let spec = PaletteId::ClassicSpectrum.build_lut();
-        assert_eq!(spec.interior_color, [48, 0, 0, 255]);
-        assert_eq!(spec.entries[0], rgb_from_wavelength(380.0));
-        let copper = PaletteId::ClassicCopper.build_lut();
-        assert_eq!(copper.interior_color, [30, 8, 0, 255]);
-        let ocean = PaletteId::ClassicOcean.build_lut();
-        assert_eq!(ocean.interior_color, [0, 32, 0, 255]);
     }
 
     #[test]

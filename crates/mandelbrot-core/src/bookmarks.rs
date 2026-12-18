@@ -122,7 +122,7 @@ pub const BOOKMARKS: &[Bookmark] = &[
         scale_at_1280: 1.5e-9,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 1024,
-        palette: PaletteId::ClassicSpectrum,
+        palette: PaletteId::Turbo,
     },
     Bookmark {
         id: "scepter-valley",
@@ -200,7 +200,7 @@ pub const BOOKMARKS: &[Bookmark] = &[
         scale_at_1280: 3.6 / 1280.0,
         julia_c: Complex64::new(0.0, 0.0),
         max_iterations: 512,
-        palette: PaletteId::ClassicCopper,
+        palette: PaletteId::Inferno,
     },
     Bookmark {
         id: "burning-ship-armada",
