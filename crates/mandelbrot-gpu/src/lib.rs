@@ -150,6 +150,9 @@ pub enum GpuError {
 /// Reusable WGSL fractal render pipeline shared between headless rendering and `eframe`.
 pub struct GpuPipeline {
     pipeline: wgpu::RenderPipeline,
+    escape_pipeline: wgpu::RenderPipeline,
+    color_pipeline: wgpu::RenderPipeline,
+    iter_bind_group_layout: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer,
     palette_tex: wgpu::Texture,
     bind_group: wgpu::BindGroup,
@@ -249,49 +252,113 @@ impl GpuPipeline {
             ],
         });
 
+        let iter_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("mandelbrot_iter_bind_group_layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mandelbrot_pipeline_layout"),
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mandelbrot_render_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let color_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mandelbrot_color_pipeline_layout"),
+                bind_group_layouts: &[&bind_group_layout, &iter_bind_group_layout],
+                push_constant_ranges: &[],
+            });
+
+        let make_pipeline = |label: &str,
+                             layout: &wgpu::PipelineLayout,
+                             entry_point: &str,
+                             format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+
+        let pipeline = make_pipeline(
+            "mandelbrot_render_pipeline",
+            &pipeline_layout,
+            "fs_main",
+            target_format,
+        );
+        let escape_pipeline = make_pipeline(
+            "mandelbrot_escape_pipeline",
+            &pipeline_layout,
+            "fs_escape",
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let color_pipeline = make_pipeline(
+            "mandelbrot_color_pipeline",
+            &color_pipeline_layout,
+            "fs_color",
+            target_format,
+        );
 
         Self {
             pipeline,
+            escape_pipeline,
+            color_pipeline,
+            iter_bind_group_layout,
             uniform_buf,
             palette_tex,
             bind_group,
             current_palette: None,
             target_format,
         }
+    }
+
+    pub fn create_iter_bind_group(
+        &self,
+        device: &wgpu::Device,
+        iter_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mandelbrot_iter_bind_group"),
+            layout: &self.iter_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(iter_view),
+            }],
+        })
     }
 
     pub fn target_format(&self) -> wgpu::TextureFormat {
@@ -354,6 +421,60 @@ impl GpuPipeline {
         });
         rpass.set_pipeline(&self.pipeline);
         rpass.set_bind_group(0, &self.bind_group, &[]);
+        rpass.draw(0..3, 0..1);
+    }
+
+    /// Pass 1 of two-pass mode: evaluates the fractal and packs smooth `f32`
+    /// escape values into an `Rgba8Unorm` texture.
+    pub fn encode_escape_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        iter_view: &wgpu::TextureView,
+    ) {
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("mandelbrot_escape_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: iter_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        rpass.set_pipeline(&self.escape_pipeline);
+        rpass.set_bind_group(0, &self.bind_group, &[]);
+        rpass.draw(0..3, 0..1);
+    }
+
+    /// Pass 2 of two-pass mode: maps the cached `Rgba8Unorm`-packed smooth-iteration
+    /// buffer through the current palette LUT, offset, and density.
+    pub fn encode_color_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        iter_bind_group: &wgpu::BindGroup,
+        target_view: &wgpu::TextureView,
+    ) {
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("mandelbrot_color_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        rpass.set_pipeline(&self.color_pipeline);
+        rpass.set_bind_group(0, &self.bind_group, &[]);
+        rpass.set_bind_group(1, iter_bind_group, &[]);
         rpass.draw(0..3, 0..1);
     }
 }
@@ -771,5 +892,161 @@ mod tests {
             diff_z < 4.0,
             "GPU f32 Julia interior diverged from CPU f64: {diff_z:.2}"
         );
+    }
+
+    #[test]
+    fn gpu_recolor_pass_matches_full_render() {
+        let Ok(gpu) = GpuHeadlessEngine::new(GpuBackendPreference::Auto, GpuPrecisionMode::F32)
+        else {
+            eprintln!("No GPU adapter available; skipping GPU recolor test");
+            return;
+        };
+        let cpu = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+        let (width, height) = (256u32, 144u32);
+
+        let iter_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test_iter_tex"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let iter_view = iter_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let target_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test_target_tex"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let readback =
+            |device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture| -> Vec<u8> {
+                let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                let unpadded = width * 4;
+                let padded = unpadded.div_ceil(align) * align;
+                let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("test_readback"),
+                    size: (padded as u64) * (height as u64),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let mut enc =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                enc.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(padded),
+                            rows_per_image: Some(height),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                queue.submit(Some(enc.finish()));
+                let slice = staging.slice(..);
+                let (tx, rx) = std::sync::mpsc::channel();
+                slice.map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+                device.poll(wgpu::Maintain::Wait);
+                rx.recv().unwrap().unwrap();
+                let data = slice.get_mapped_range();
+                let mut out = vec![0u8; (unpadded * height) as usize];
+                for row in 0..height as usize {
+                    let src = row * padded as usize;
+                    let dst = row * unpadded as usize;
+                    out[dst..dst + unpadded as usize]
+                        .copy_from_slice(&data[src..src + unpadded as usize]);
+                }
+                drop(data);
+                staging.unmap();
+                out
+            };
+
+        let mut state = gpu.state.lock().unwrap();
+        let iter_bg = state
+            .pipeline
+            .create_iter_bind_group(&gpu.device, &iter_view);
+
+        // Pass 1: escape evaluation ONCE with UltraFractal.
+        let req1 = RenderRequest {
+            viewport: Viewport::default_for(FractalKind::Mandelbrot, width, height),
+            params: FractalParams {
+                max_iterations: 256,
+                adaptive_iterations: false,
+                ..Default::default()
+            },
+            palette: PaletteId::UltraFractal,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        state
+            .pipeline
+            .prepare(&gpu.queue, &req1, GpuPrecisionMode::F32);
+        let mut enc1 = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        state.pipeline.encode_escape_pass(&mut enc1, &iter_view);
+        state
+            .pipeline
+            .encode_color_pass(&mut enc1, &iter_bg, &target_view);
+        gpu.queue.submit(Some(enc1.finish()));
+        gpu.device.poll(wgpu::Maintain::Wait);
+        let gpu_rgba1 = readback(&gpu.device, &gpu.queue, &target_tex);
+
+        // Pass 2: color-only re-shade with Inferno, shifted offset & higher density.
+        let req2 = RenderRequest {
+            palette: PaletteId::Inferno,
+            palette_offset: 0.42,
+            palette_density: 2.25,
+            ..req1
+        };
+        state
+            .pipeline
+            .prepare(&gpu.queue, &req2, GpuPrecisionMode::F32);
+        let mut enc2 = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        state
+            .pipeline
+            .encode_color_pass(&mut enc2, &iter_bg, &target_view);
+        gpu.queue.submit(Some(enc2.finish()));
+        gpu.device.poll(wgpu::Maintain::Wait);
+        let gpu_rgba2 = readback(&gpu.device, &gpu.queue, &target_tex);
+        drop(state);
+
+        let diff1 = mean_abs_rgb_diff(&cpu.render(&req1).rgba, &gpu_rgba1);
+        let diff2 = mean_abs_rgb_diff(&cpu.render(&req2).rgba, &gpu_rgba2);
+        eprintln!("Two-pass GPU recolor diff vs CPU f64: pass1={diff1:.2}, pass2={diff2:.2}");
+        assert!(diff1 < 1.0, "two-pass pass1 diverged: {diff1:.2}");
+        assert!(diff2 < 1.0, "two-pass pass2 diverged: {diff2:.2}");
     }
 }

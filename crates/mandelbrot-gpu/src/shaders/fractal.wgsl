@@ -306,22 +306,56 @@ fn eval_df64(px: f32, py: f32) -> f32 {
     return -1.0;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let px = floor(in.pos.x);
-    let py = floor(in.pos.y);
+@group(1) @binding(0) var iter_tex: texture_2d<f32>;
 
-    var val = -1.0;
+fn pack_f32_rgba8(v: f32) -> vec4<f32> {
+    let bits = bitcast<u32>(v);
+    return vec4<f32>(
+        f32(bits & 255u) / 255.0,
+        f32((bits >> 8u) & 255u) / 255.0,
+        f32((bits >> 16u) & 255u) / 255.0,
+        f32((bits >> 24u) & 255u) / 255.0,
+    );
+}
+
+fn unpack_f32_rgba8(c: vec4<f32>) -> f32 {
+    let r = u32(round(c.r * 255.0)) & 255u;
+    let g = u32(round(c.g * 255.0)) & 255u;
+    let b = u32(round(c.b * 255.0)) & 255u;
+    let a = u32(round(c.a * 255.0)) & 255u;
+    return bitcast<f32>(r | (g << 8u) | (b << 16u) | (a << 24u));
+}
+
+fn eval_pixel(px: f32, py: f32) -> f32 {
     if (u.use_df64 != 0u) {
-        val = eval_df64(px, py);
-    } else {
-        val = eval_f32(px, py);
+        return eval_df64(px, py);
     }
+    return eval_f32(px, py);
+}
 
+fn shade_palette(val: f32) -> vec4<f32> {
     if (val < 0.0) {
         return u.interior_color;
     }
-
     let t = fract(val * u.palette_density * 0.015625 + u.palette_offset);
     return textureSampleLevel(palette_tex, palette_sampler, vec2<f32>(t, 0.5), 0.0);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let val = eval_pixel(floor(in.pos.x), floor(in.pos.y));
+    return shade_palette(val);
+}
+
+@fragment
+fn fs_escape(in: VertexOut) -> @location(0) vec4<f32> {
+    let val = eval_pixel(floor(in.pos.x), floor(in.pos.y));
+    return pack_f32_rgba8(val);
+}
+
+@fragment
+fn fs_color(in: VertexOut) -> @location(0) vec4<f32> {
+    let coord = vec2<i32>(i32(in.pos.x), i32(in.pos.y));
+    let val = unpack_f32_rgba8(textureLoad(iter_tex, coord, 0));
+    return shade_palette(val);
 }
