@@ -1027,7 +1027,7 @@ mod tests {
             palette: PaletteId::Inferno,
             palette_offset: 0.42,
             palette_density: 2.25,
-            ..req1
+            ..req1.clone()
         };
         state
             .pipeline
