@@ -1238,7 +1238,7 @@ impl eframe::App for MandelbrotApp {
 
                         if ui
                             .add(
-                                egui::Slider::new(&mut self.palette_offset, 0.0..=1.0)
+                                egui::Slider::new(&mut self.palette_offset, 0.0_f32..=1.0_f32)
                                     .text(s.palette_offset),
                             )
                             .changed()
@@ -1247,7 +1247,7 @@ impl eframe::App for MandelbrotApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut self.palette_density, 0.25..=4.0)
+                                egui::Slider::new(&mut self.palette_density, 0.25_f32..=4.0_f32)
                                     .text(s.palette_density),
                             )
                             .changed()
@@ -1620,7 +1620,7 @@ impl eframe::App for MandelbrotApp {
                     ui.painter().rect_stroke(
                         bg,
                         CornerRadius::same(6),
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 150, 200, 70)),
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 150, 200, 70)),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().galley(hud_pos + pad, galley, Color32::WHITE);

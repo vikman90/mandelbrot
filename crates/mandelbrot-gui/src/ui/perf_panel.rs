@@ -1,4 +1,4 @@
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use mandelbrot_core::{export_csv, export_json, BenchmarkRow, FrameHistory, RenderStats};
 use mandelbrot_gpu::GpuAdapterInfo;
 
@@ -24,7 +24,7 @@ pub fn show_perf_panel(
     // Active backend & GPU adapter info.
     egui::Grid::new("perf_backend_grid")
         .num_columns(2)
-        .spacing([8.0, 4.0])
+        .spacing(Vec2::new(8.0, 4.0))
         .show(ui, |ui| {
             ui.label(RichText::new(s.backend).weak());
             ui.label(RichText::new(&stats.backend_name).strong());
@@ -54,7 +54,7 @@ pub fn show_perf_panel(
     let (bar_rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(bar_rect, 3.0, Color32::from_gray(35));
+    painter.rect_filled(bar_rect, CornerRadius::same(3), Color32::from_gray(35));
 
     let comp_w = (t.compute_ms / total) as f32 * bar_rect.width();
     let col_w = (t.color_ms / total) as f32 * bar_rect.width();
@@ -66,7 +66,7 @@ pub fn show_perf_panel(
             Pos2::new(x, bar_rect.top()),
             Vec2::new(comp_w, bar_rect.height()),
         );
-        painter.rect_filled(r, 2.0, Color32::from_rgb(56, 152, 255));
+        painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(56, 152, 255));
         x += comp_w;
     }
     if col_w > 0.5 {
@@ -74,7 +74,7 @@ pub fn show_perf_panel(
             Pos2::new(x, bar_rect.top()),
             Vec2::new(col_w, bar_rect.height()),
         );
-        painter.rect_filled(r, 2.0, Color32::from_rgb(255, 176, 46));
+        painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(255, 176, 46));
         x += col_w;
     }
     if up_w > 0.5 {
@@ -83,12 +83,12 @@ pub fn show_perf_panel(
             Pos2::new(x, bar_rect.top()),
             Vec2::new(w, bar_rect.height()),
         );
-        painter.rect_filled(r, 2.0, Color32::from_rgb(80, 214, 138));
+        painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(80, 214, 138));
     }
 
     egui::Grid::new("perf_timing_grid")
         .num_columns(2)
-        .spacing([8.0, 2.0])
+        .spacing(Vec2::new(8.0, 2.0))
         .show(ui, |ui| {
             ui.colored_label(Color32::from_rgb(56, 152, 255), format!("■ {}", s.compute));
             ui.monospace(format!("{:.2} ms", t.compute_ms));
@@ -111,7 +111,7 @@ pub fn show_perf_panel(
     ui.label(RichText::new(s.throughput).strong());
     egui::Grid::new("perf_throughput_grid")
         .num_columns(2)
-        .spacing([8.0, 2.0])
+        .spacing(Vec2::new(8.0, 2.0))
         .show(ui, |ui| {
             ui.label("MP/s");
             ui.monospace(format!("{:.1}", stats.megapixels_per_sec()));
@@ -168,7 +168,7 @@ pub fn show_perf_panel(
         egui::Grid::new("benchmark_results_grid")
             .striped(true)
             .num_columns(5)
-            .spacing([8.0, 4.0])
+            .spacing(Vec2::new(8.0, 4.0))
             .show(ui, |ui| {
                 ui.label(RichText::new(s.col_backend).strong());
                 ui.label(RichText::new(s.col_precision).strong());
@@ -231,11 +231,11 @@ fn draw_latency_chart(ui: &mut egui::Ui, history: &FrameHistory) {
     let height = 74.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_gray(24));
     painter.rect_stroke(
         rect,
-        4.0,
-        Stroke::new(1.0, Color32::from_gray(60)),
+        CornerRadius::same(4),
+        Stroke::new(1.0_f32, Color32::from_gray(60)),
         StrokeKind::Inside,
     );
 
@@ -251,7 +251,7 @@ fn draw_latency_chart(ui: &mut egui::Ui, history: &FrameHistory) {
         let y = rect.bottom() - (16.67 / max_val) as f32 * rect.height();
         painter.line_segment(
             [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(80, 214, 138, 120)),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(80, 214, 138, 120)),
         );
         painter.text(
             Pos2::new(rect.left() + 4.0, y - 2.0),
@@ -281,6 +281,6 @@ fn draw_latency_chart(ui: &mut egui::Ui, history: &FrameHistory) {
                 rect.bottom(),
             ),
         );
-        painter.rect_filled(bar, 0.0, color);
+        painter.rect_filled(bar, CornerRadius::ZERO, color);
     }
 }

@@ -24,7 +24,7 @@ thiserror = "2"
 bytemuck = { version = "1", features = ["derive"] }
 wgpu = "24"
 pollster = "0.4"
-eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "persistence", "x11", "wayland"] }
 egui = "0.31"
 clap = { version = "4", features = ["derive"] }
 rfd = "0.15"

@@ -36,8 +36,8 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Mandelbrot Explorer v2")
-        .with_inner_size([1360.0, 820.0])
-        .with_min_inner_size([640.0, 400.0]);
+        .with_inner_size(egui::vec2(1360.0, 820.0))
+        .with_min_inner_size(egui::vec2(640.0, 400.0));
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(icon);
     }
