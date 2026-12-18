@@ -3,9 +3,9 @@ use egui::{
     TextureId, TextureOptions, Vec2,
 };
 use mandelbrot_core::{
-    save_rgba_image, BenchmarkRow, Complex64, CpuBackendKind, CpuEngine, FractalEngine,
-    FractalKind, FractalParams, FrameHistory, FrameTimings, PaletteId, RenderOutput, RenderRequest,
-    RenderStats, Viewport, BOOKMARKS,
+    recolor_smooth_iters, save_rgba_image, BenchmarkRow, Complex64, CpuBackendKind, CpuEngine,
+    FractalEngine, FractalKind, FractalParams, FrameHistory, FrameTimings, PaletteId, RenderOutput,
+    RenderRequest, RenderStats, Viewport, BOOKMARKS,
 };
 use mandelbrot_gpu::{
     GpuAdapterInfo, GpuBackendPreference, GpuHeadlessEngine, GpuPipeline, GpuPrecisionMode,
@@ -177,6 +177,7 @@ struct GpuTimingEvent {
     backend_name: String,
     precision_label: String,
     effective_max_iter: u32,
+    color_only: bool,
 }
 
 struct GpuState {
@@ -184,6 +185,10 @@ struct GpuState {
     pipeline: GpuPipeline,
     target_tex: wgpu::Texture,
     target_view: wgpu::TextureView,
+    iter_tex: wgpu::Texture,
+    iter_view: wgpu::TextureView,
+    iter_bind_group: wgpu::BindGroup,
+    has_valid_iter: bool,
     egui_tex_id: TextureId,
     width: u32,
     height: u32,
@@ -196,6 +201,8 @@ impl GpuState {
         let pipeline = GpuPipeline::new(&render_state.device, wgpu::TextureFormat::Rgba8Unorm);
         let (width, height) = (1, 1);
         let (target_tex, target_view) = create_target_texture(&render_state.device, width, height);
+        let (iter_tex, iter_view) = create_iter_texture(&render_state.device, width, height);
+        let iter_bind_group = pipeline.create_iter_bind_group(&render_state.device, &iter_view);
         let egui_tex_id = render_state.renderer.write().register_native_texture(
             &render_state.device,
             &target_view,
@@ -206,6 +213,10 @@ impl GpuState {
             pipeline,
             target_tex,
             target_view,
+            iter_tex,
+            iter_view,
+            iter_bind_group,
+            has_valid_iter: false,
             egui_tex_id,
             width,
             height,
@@ -220,6 +231,10 @@ impl GpuState {
             return;
         }
         let (tex, view) = create_target_texture(&self.render_state.device, w, h);
+        let (iter_tex, iter_view) = create_iter_texture(&self.render_state.device, w, h);
+        let iter_bind_group = self
+            .pipeline
+            .create_iter_bind_group(&self.render_state.device, &iter_view);
         self.render_state
             .renderer
             .write()
@@ -231,14 +246,20 @@ impl GpuState {
             );
         self.target_tex = tex;
         self.target_view = view;
+        self.iter_tex = iter_tex;
+        self.iter_view = iter_view;
+        self.iter_bind_group = iter_bind_group;
+        self.has_valid_iter = false;
         self.width = w;
         self.height = h;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &mut self,
         req: &RenderRequest,
         precision: GpuPrecisionMode,
+        color_only: bool,
         in_flight: &Arc<AtomicBool>,
         timing_tx: &Sender<GpuTimingEvent>,
         egui_ctx: &egui::Context,
@@ -246,6 +267,7 @@ impl GpuState {
         let w = req.viewport.width.max(1);
         let h = req.viewport.height.max(1);
         self.ensure_size(w, h);
+        let do_color_only = color_only && self.has_valid_iter;
 
         let t0 = Instant::now();
         let use_df64 = self
@@ -257,7 +279,13 @@ impl GpuState {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("mandelbrot_gui_encoder"),
                 });
-        self.pipeline.encode_pass(&mut encoder, &self.target_view);
+        if !do_color_only {
+            self.pipeline
+                .encode_escape_pass(&mut encoder, &self.iter_view);
+            self.has_valid_iter = true;
+        }
+        self.pipeline
+            .encode_color_pass(&mut encoder, &self.iter_bind_group, &self.target_view);
         self.render_state.queue.submit(Some(encoder.finish()));
         let submit_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let submitted_at = Instant::now();
@@ -289,10 +317,34 @@ impl GpuState {
                 backend_name,
                 precision_label,
                 effective_max_iter,
+                color_only: do_color_only,
             });
             ctx.request_repaint();
         });
     }
+}
+
+fn create_iter_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mandelbrot_gui_iter"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
 }
 
 fn create_target_texture(
@@ -349,7 +401,9 @@ pub struct MandelbrotApp {
     julia_locked: bool,
     julia_preview_c: Complex64,
     julia_preview_tex: Option<TextureHandle>,
+    julia_preview_smooth: Option<Vec<f32>>,
     julia_preview_dirty: bool,
+    julia_preview_color_dirty: bool,
     saved_mandelbrot_viewport: Option<Viewport>,
 
     // Cursor info
@@ -365,8 +419,10 @@ pub struct MandelbrotApp {
     cpu_rx: Receiver<CpuResult>,
     cpu_gen: Arc<AtomicU64>,
     cpu_tex: Option<TextureHandle>,
+    cached_cpu_smooth: Option<(u32, u32, u32, Vec<f32>)>,
     cpu_pending: bool,
-    dirty: bool,
+    fractal_dirty: bool,
+    color_dirty: bool,
 
     // Performance telemetry
     last_stats: RenderStats,
@@ -455,7 +511,9 @@ impl MandelbrotApp {
             julia_locked: false,
             julia_preview_c: Complex64::new(-0.8, 0.156),
             julia_preview_tex: None,
+            julia_preview_smooth: None,
             julia_preview_dirty: true,
+            julia_preview_color_dirty: false,
             saved_mandelbrot_viewport: None,
             cursor_complex: None,
             last_canvas_size: Vec2::new(1280.0, 720.0),
@@ -467,8 +525,10 @@ impl MandelbrotApp {
             cpu_rx: res_rx,
             cpu_gen: gen,
             cpu_tex: None,
+            cached_cpu_smooth: None,
             cpu_pending: false,
-            dirty: true,
+            fractal_dirty: true,
+            color_dirty: false,
             last_stats: RenderStats::default(),
             history: FrameHistory::new(120),
             bench_rx: None,
@@ -553,7 +613,7 @@ impl MandelbrotApp {
 
     fn note_interaction(&mut self) {
         self.last_input_at = Some(Instant::now());
-        self.dirty = true;
+        self.fractal_dirty = true;
     }
 
     fn set_toast(&mut self, msg: String) {
@@ -561,7 +621,12 @@ impl MandelbrotApp {
     }
 
     fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.fractal_dirty = true;
+    }
+
+    fn mark_color_dirty(&mut self) {
+        self.color_dirty = true;
+        self.julia_preview_color_dirty = true;
     }
 
     fn switch_fractal(&mut self, kind: FractalKind) {
@@ -597,7 +662,8 @@ impl MandelbrotApp {
         });
         self.preview_resolution_scale = res_scale;
         self.cpu_pending = true;
-        self.dirty = false;
+        self.fractal_dirty = false;
+        self.color_dirty = false;
     }
 
     fn poll_gpu_timings(&mut self, ctx: &egui::Context) {
@@ -605,13 +671,18 @@ impl MandelbrotApp {
             gpu.render_state.device.poll(wgpu::Maintain::Poll);
         }
         while let Ok(ev) = self.gpu_timing_rx.try_recv() {
+            let (compute_ms, color_ms) = if ev.color_only {
+                (0.0, ev.gpu_ms)
+            } else {
+                (ev.gpu_ms, 0.0)
+            };
             let timings = FrameTimings {
-                compute_ms: ev.gpu_ms,
-                color_ms: 0.0,
+                compute_ms,
+                color_ms,
                 upload_ms: ev.submit_ms,
                 total_ms: ev.submit_ms + ev.gpu_ms,
             };
-            if (self.preview_resolution_scale - 1.0).abs() < 0.01 {
+            if !ev.color_only && (self.preview_resolution_scale - 1.0).abs() < 0.01 {
                 self.last_full_res_ms = timings.total_ms;
             }
             let stats = RenderStats {
@@ -658,6 +729,14 @@ impl MandelbrotApp {
             let mut stats = res.output.stats;
             stats.timings.upload_ms = upload_ms;
             stats.timings.total_ms += upload_ms;
+            if let Some(smooth) = res.output.smooth_iters {
+                self.cached_cpu_smooth = Some((
+                    res.output.width,
+                    res.output.height,
+                    stats.effective_max_iter,
+                    smooth,
+                ));
+            }
             if (self.preview_resolution_scale - 1.0).abs() < 0.01 {
                 self.last_full_res_ms = stats.timings.total_ms;
             }
@@ -668,29 +747,84 @@ impl MandelbrotApp {
         }
     }
 
+    fn recolor_cpu_cached(&mut self, ctx: &egui::Context) -> bool {
+        let Some((w, h, max_iter, ref smooth)) = self.cached_cpu_smooth else {
+            return false;
+        };
+        let (rgba, color_ms) = recolor_smooth_iters(
+            smooth,
+            self.palette,
+            max_iter,
+            self.palette_offset,
+            self.palette_density,
+            true,
+        );
+        let t_upload = Instant::now();
+        let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        match &mut self.cpu_tex {
+            Some(handle) => handle.set(image, TextureOptions::LINEAR),
+            None => {
+                self.cpu_tex =
+                    Some(ctx.load_texture("mandelbrot_cpu", image, TextureOptions::LINEAR));
+            }
+        }
+        let upload_ms = t_upload.elapsed().as_secs_f64() * 1000.0;
+        let timings = FrameTimings {
+            compute_ms: 0.0,
+            color_ms,
+            upload_ms,
+            total_ms: color_ms + upload_ms,
+        };
+        self.last_stats.timings = timings;
+        self.history.push(timings);
+        true
+    }
+
     fn update_julia_preview(&mut self, ctx: &egui::Context) {
         if !self.julia_preview_enabled || self.params.kind != FractalKind::Mandelbrot {
             return;
         }
-        if !self.julia_preview_dirty && self.julia_preview_tex.is_some() {
+        if !self.julia_preview_dirty
+            && !self.julia_preview_color_dirty
+            && self.julia_preview_tex.is_some()
+        {
             return;
         }
-        let req = RenderRequest {
-            viewport: Viewport::default_for(FractalKind::Julia, 180, 180),
-            params: FractalParams {
-                kind: FractalKind::Julia,
-                julia_c: self.julia_preview_c,
-                max_iterations: 160,
-                adaptive_iterations: false,
-                smooth_coloring: self.params.smooth_coloring,
-                escape_radius: 16.0,
-            },
-            palette: self.palette,
-            palette_offset: self.palette_offset,
-            palette_density: self.palette_density,
+        let rgba = if !self.julia_preview_dirty {
+            if let Some(ref smooth) = self.julia_preview_smooth {
+                recolor_smooth_iters(
+                    smooth,
+                    self.palette,
+                    160,
+                    self.palette_offset,
+                    self.palette_density,
+                    false,
+                )
+                .0
+            } else {
+                self.julia_preview_dirty = true;
+                return self.update_julia_preview(ctx);
+            }
+        } else {
+            let req = RenderRequest {
+                viewport: Viewport::default_for(FractalKind::Julia, 180, 180),
+                params: FractalParams {
+                    kind: FractalKind::Julia,
+                    julia_c: self.julia_preview_c,
+                    max_iterations: 160,
+                    adaptive_iterations: false,
+                    smooth_coloring: self.params.smooth_coloring,
+                    escape_radius: 16.0,
+                },
+                palette: self.palette,
+                palette_offset: self.palette_offset,
+                palette_density: self.palette_density,
+            };
+            let out = CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req);
+            self.julia_preview_smooth = out.smooth_iters;
+            out.rgba
         };
-        let out = CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req);
-        let img = ColorImage::from_rgba_unmultiplied([180, 180], &out.rgba);
+        let img = ColorImage::from_rgba_unmultiplied([180, 180], &rgba);
         match &mut self.julia_preview_tex {
             Some(handle) => handle.set(img, TextureOptions::LINEAR),
             None => {
@@ -699,6 +833,7 @@ impl MandelbrotApp {
             }
         }
         self.julia_preview_dirty = false;
+        self.julia_preview_color_dirty = false;
     }
 
     fn handle_keyboard(&mut self, ctx: &egui::Context, dt: f64) {
@@ -778,8 +913,7 @@ impl MandelbrotApp {
             {
                 if i.key_pressed(key) {
                     self.palette = PaletteId::ALL[idx];
-                    self.julia_preview_dirty = true;
-                    changed = true;
+                    self.mark_color_dirty();
                 }
             }
         });
@@ -910,8 +1044,7 @@ impl eframe::App for MandelbrotApp {
 
         if self.animate_palette {
             self.palette_offset = (self.palette_offset + dt as f32 * 0.12).rem_euclid(1.0);
-            self.julia_preview_dirty = true;
-            self.mark_dirty();
+            self.mark_color_dirty();
             ctx.request_repaint();
         }
 
@@ -1036,8 +1169,7 @@ impl eframe::App for MandelbrotApp {
                                         .selectable_value(&mut self.palette, p, p.display_name())
                                         .changed()
                                     {
-                                        self.julia_preview_dirty = true;
-                                        self.mark_dirty();
+                                        self.mark_color_dirty();
                                     }
                                 }
                             });
@@ -1049,8 +1181,7 @@ impl eframe::App for MandelbrotApp {
                             )
                             .changed()
                         {
-                            self.julia_preview_dirty = true;
-                            self.mark_dirty();
+                            self.mark_color_dirty();
                         }
                         if ui
                             .add(
@@ -1059,8 +1190,7 @@ impl eframe::App for MandelbrotApp {
                             )
                             .changed()
                         {
-                            self.julia_preview_dirty = true;
-                            self.mark_dirty();
+                            self.mark_color_dirty();
                         }
                         ui.checkbox(&mut self.animate_palette, s.animate_palette);
 
@@ -1307,8 +1437,8 @@ impl eframe::App for MandelbrotApp {
                     }
                 }
 
-                // Trigger render if needed
-                if self.dirty {
+                // Trigger render if needed (full fractal recompute vs instant color-only re-shade).
+                if self.fractal_dirty {
                     let (use_gpu, gpu_precision, cpu_kind) = self.resolve_backend();
                     let res_scale = self.interactive_res_scale();
                     if use_gpu {
@@ -1318,17 +1448,45 @@ impl eframe::App for MandelbrotApp {
                                 gpu.render(
                                     &req,
                                     gpu_precision,
+                                    false,
                                     &self.gpu_in_flight,
                                     &self.gpu_timing_tx,
                                     ctx,
                                 );
                                 self.preview_resolution_scale = res_scale;
                                 self.gpu = Some(gpu);
-                                self.dirty = false;
+                                self.fractal_dirty = false;
+                                self.color_dirty = false;
                             }
                         }
                     } else {
                         self.submit_cpu_job(cpu_kind, res_scale);
+                    }
+                } else if self.color_dirty {
+                    if self.last_rendered_is_gpu {
+                        let has_iter = self.gpu.as_ref().is_some_and(|g| g.has_valid_iter);
+                        if has_iter && !self.gpu_in_flight.load(Ordering::SeqCst) {
+                            let (_, gpu_precision, _) = self.resolve_backend();
+                            if let Some(mut gpu) = self.gpu.take() {
+                                let req = self.scaled_request(self.preview_resolution_scale);
+                                gpu.render(
+                                    &req,
+                                    gpu_precision,
+                                    true,
+                                    &self.gpu_in_flight,
+                                    &self.gpu_timing_tx,
+                                    ctx,
+                                );
+                                self.gpu = Some(gpu);
+                                self.color_dirty = false;
+                            }
+                        } else if !has_iter {
+                            self.fractal_dirty = true;
+                        }
+                    } else if self.recolor_cpu_cached(ctx) {
+                        self.color_dirty = false;
+                    } else {
+                        self.fractal_dirty = true;
                     }
                 }
 
