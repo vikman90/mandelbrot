@@ -1,11 +1,15 @@
-use rayon::prelude::*;
-use std::time::Instant;
-
-use crate::cpu::scalar::{colorize_buffer, eval_pixel_scalar};
-use crate::cpu::RowCounters;
 use crate::engine::{RenderOutput, RenderRequest};
-use crate::fractal::{smooth_escape_value, FractalKind};
-use crate::metrics::{FrameTimings, RenderStats};
+#[cfg(target_arch = "x86_64")]
+use crate::{
+    cpu::scalar::{colorize_buffer, eval_pixel_scalar},
+    cpu::RowCounters,
+    fractal::{smooth_escape_value, FractalKind},
+    metrics::{FrameTimings, RenderStats},
+};
+#[cfg(target_arch = "x86_64")]
+use rayon::prelude::*;
+#[cfg(target_arch = "x86_64")]
+use std::time::Instant;
 
 /// Returns `true` when the host CPU supports both AVX2 and FMA instructions at runtime.
 #[inline]
