@@ -104,6 +104,8 @@ pub struct Strings {
     pub rendering_preview: &'static str,
     pub status_saved: &'static str,
     pub status_export_error: &'static str,
+    pub help_title: &'static str,
+    pub help_body: &'static str,
 }
 
 static EN: Strings = Strings {
@@ -149,11 +151,13 @@ static EN: Strings = Strings {
     col_total: "Total",
     col_compute: "Compute",
     col_speedup: "Speedup",
-    shortcuts_hint: "Drag: Pan · Wheel: Zoom · A/Z: Zoom ± · Arrows/WASD: Move · Space: Lock Julia · R: Reset · P: Perf · H: HUD · F11: Fullscreen",
+    shortcuts_hint: "Drag: Pan · Wheel: Zoom · WASD/Arrows: Move · E/Q (±): Zoom · Shift: 3x · Ctrl: 0.25x · F1: Help",
     gpu_adapter: "GPU Adapter",
     rendering_preview: "Refining...",
     status_saved: "Saved",
     status_export_error: "Export failed",
+    help_title: "Controls & Shortcuts",
+    help_body: "Mouse:\n  Left drag — Pan\n  Wheel — Smooth zoom toward cursor\n  Double-click — Center & zoom in 2.5x\n\nKeyboard:\n  WASD / Arrow keys — Pan\n  E / + / = / PageUp — Zoom in\n  Q / - / PageDown — Zoom out\n  Shift (hold) — 3x turbo speed (pan & zoom)\n  Ctrl (hold) — 0.25x precision (pan & zoom)\n  Space — Lock / unlock Julia parameter c\n  1 - 9 — Switch palette\n  R — Reset view\n  P — Toggle Performance panel\n  H — Toggle HUD\n  F1 — Toggle this help dialog\n  F11 / Esc — Toggle / exit fullscreen",
 };
 
 static ES: Strings = Strings {
@@ -199,11 +203,13 @@ static ES: Strings = Strings {
     col_total: "Total",
     col_compute: "Cálculo",
     col_speedup: "Aceleración",
-    shortcuts_hint: "Arrastrar: Mover · Rueda: Zoom · A/Z: Zoom ± · Flechas/WASD: Mover · Espacio: Fijar Julia · R: Reiniciar · P: Rendimiento · H: HUD · F11: Pantalla completa",
+    shortcuts_hint: "Arrastrar: Mover · Rueda: Zoom · WASD/Flechas: Mover · E/Q (±): Zoom · Shift: 3x · Ctrl: 0.25x · F1: Ayuda",
     gpu_adapter: "Adaptador GPU",
     rendering_preview: "Refinando...",
     status_saved: "Guardado",
     status_export_error: "Error al exportar",
+    help_title: "Controles y atajos",
+    help_body: "Ratón:\n  Arrastrar (izq.) — Mover vista\n  Rueda — Zoom suave hacia el cursor\n  Doble clic — Centrar y acercar 2.5x\n\nTeclado:\n  WASD / Flechas — Mover vista\n  E / + / = / RePág — Acercar zoom\n  Q / - / AvPág — Alejar zoom\n  Shift (mantener) — Velocidad turbo 3x (mover y zoom)\n  Ctrl (mantener) — Precisión 0.25x (mover y zoom)\n  Espacio — Fijar / soltar c de Julia\n  1 - 9 — Cambiar paleta\n  R — Restablecer vista\n  P — Mostrar / ocultar panel de rendimiento\n  H — Mostrar / ocultar HUD\n  F1 — Mostrar / ocultar esta ayuda\n  F11 / Esc — Pantalla completa / salir",
 };
 
 static IT: Strings = Strings {
@@ -249,11 +255,13 @@ static IT: Strings = Strings {
     col_total: "Totale",
     col_compute: "Calcolo",
     col_speedup: "Speedup",
-    shortcuts_hint: "Trascina: Sposta · Rotella: Zoom · A/Z: Zoom ± · Frecce/WASD: Muovi · Spazio: Blocca Julia · R: Reimposta · P: Prestazioni · H: HUD · F11: Schermo intero",
+    shortcuts_hint: "Trascina: Sposta · Rotella: Zoom · WASD/Frecce: Muovi · E/Q (±): Zoom · Shift: 3x · Ctrl: 0.25x · F1: Aiuto",
     gpu_adapter: "Adattatore GPU",
     rendering_preview: "Rifinitura...",
     status_saved: "Salvato",
     status_export_error: "Errore di esportazione",
+    help_title: "Controlli e scorciatoie",
+    help_body: "Mouse:\n  Trascina (sx) — Sposta vista\n  Rotella — Zoom fluido verso il cursore\n  Doppio clic — Centra e ingrandisci 2.5x\n\nTastiera:\n  WASD / Frecce — Sposta vista\n  E / + / = / PagSu — Ingrandisci\n  Q / - / PagGiù — Riduci\n  Shift (tieni) — Velocità turbo 3x (sposta e zoom)\n  Ctrl (tieni) — Precisione 0.25x (sposta e zoom)\n  Spazio — Blocca / sblocca c di Julia\n  1 - 9 — Cambia tavolozza\n  R — Reimposta vista\n  P — Mostra / nascondi pannello prestazioni\n  H — Mostra / nascondi HUD\n  F1 — Mostra / nascondi questa guida\n  F11 / Esc — Schermo intero / esci",
 };
 
 #[cfg(test)]

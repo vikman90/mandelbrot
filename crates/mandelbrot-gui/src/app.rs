@@ -333,6 +333,7 @@ pub struct MandelbrotApp {
     show_controls: bool,
     show_perf_panel: bool,
     show_hud: bool,
+    show_help: bool,
     fast_preview: bool,
     export_preset: ExportPreset,
     status_toast: Option<(String, Instant)>,
@@ -442,6 +443,7 @@ impl MandelbrotApp {
             show_controls: settings.show_controls,
             show_perf_panel: settings.show_perf_panel,
             show_hud: settings.show_hud,
+            show_help: false,
             fast_preview: settings.fast_preview,
             export_preset: ExportPreset::CurrentWindow,
             status_toast: None,
@@ -701,11 +703,19 @@ impl MandelbrotApp {
 
     fn handle_keyboard(&mut self, ctx: &egui::Context, dt: f64) {
         let mut changed = false;
-        let pan_speed = 420.0 * dt;
-        let zoom_rate = 2.4_f64.powf(dt);
 
         ctx.input(|i| {
-            if i.key_down(Key::ArrowLeft) || i.key_down(Key::A) && i.modifiers.shift {
+            let speed_mult = if i.modifiers.shift {
+                3.0
+            } else if i.modifiers.ctrl || i.modifiers.command {
+                0.25
+            } else {
+                1.0
+            };
+            let pan_speed = 420.0 * dt * speed_mult;
+            let zoom_rate = 2.4_f64.powf(dt * speed_mult);
+
+            if i.key_down(Key::ArrowLeft) || i.key_down(Key::A) {
                 self.viewport.pan_pixels(pan_speed, 0.0);
                 changed = true;
             }
@@ -721,10 +731,10 @@ impl MandelbrotApp {
                 self.viewport.pan_pixels(0.0, -pan_speed);
                 changed = true;
             }
-            // Original 2014 zoom keys (A = zoom+, Z = zoom-) + +/-
-            if (i.key_down(Key::A) && !i.modifiers.shift)
+            if i.key_down(Key::E)
                 || i.key_down(Key::Plus)
                 || i.key_down(Key::Equals)
+                || i.key_down(Key::PageUp)
             {
                 self.viewport.zoom_at_pixel(
                     zoom_rate,
@@ -733,7 +743,7 @@ impl MandelbrotApp {
                 );
                 changed = true;
             }
-            if i.key_down(Key::Z) || i.key_down(Key::Minus) {
+            if i.key_down(Key::Q) || i.key_down(Key::Minus) || i.key_down(Key::PageDown) {
                 self.viewport.zoom_at_pixel(
                     1.0 / zoom_rate,
                     self.viewport.width as f64 * 0.5,
@@ -755,6 +765,9 @@ impl MandelbrotApp {
             if i.key_pressed(Key::P) {
                 self.show_perf_panel = !self.show_perf_panel;
             }
+            if i.key_pressed(Key::F1) {
+                self.show_help = !self.show_help;
+            }
             if i.key_pressed(Key::Space) && self.params.kind == FractalKind::Mandelbrot {
                 self.julia_locked = !self.julia_locked;
             }
@@ -762,8 +775,12 @@ impl MandelbrotApp {
                 let is_fs = i.viewport().fullscreen.unwrap_or(false);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fs));
             }
-            if i.key_pressed(Key::Escape) && i.viewport().fullscreen.unwrap_or(false) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if i.key_pressed(Key::Escape) {
+                if self.show_help {
+                    self.show_help = false;
+                } else if i.viewport().fullscreen.unwrap_or(false) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
             }
             // Digit keys 1..=9 switch palettes quickly.
             for (idx, &key) in [
@@ -973,6 +990,8 @@ impl eframe::App for MandelbrotApp {
                     });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.toggle_value(&mut self.show_help, "?")
+                        .on_hover_text(s.help_title);
                     ui.toggle_value(&mut self.show_perf_panel, format!("📊 {}", s.perf_analyzer));
                     ui.toggle_value(&mut self.show_hud, s.show_hud);
                     egui::ComboBox::from_id_salt("lang_combo")
@@ -1236,12 +1255,23 @@ impl eframe::App for MandelbrotApp {
                     }
                 }
                 if response.hovered() {
-                    let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+                    let (scroll, wheel_mult) = ctx.input(|i| {
+                        let mult = if i.modifiers.shift {
+                            3.0
+                        } else if i.modifiers.ctrl || i.modifiers.command {
+                            0.25
+                        } else {
+                            1.0
+                        };
+                        (i.smooth_scroll_delta.y, mult)
+                    });
                     if scroll.abs() > 0.1 {
                         if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
                             let px = ((pos.x - rect.left()) * ppp) as f64;
                             let py = ((pos.y - rect.top()) * ppp) as f64;
-                            let factor = (1.0025_f64).powf(scroll as f64).clamp(0.5, 2.0);
+                            let factor = (1.0025_f64)
+                                .powf(scroll as f64 * wheel_mult)
+                                .clamp(0.25, 4.0);
                             self.viewport.zoom_at_pixel(factor, px, py);
                             self.note_interaction();
                             actively_moving = true;
@@ -1376,5 +1406,17 @@ impl eframe::App for MandelbrotApp {
                     ui.painter().galley(hud_pos + pad, galley, Color32::WHITE);
                 }
             });
+
+        if self.show_help {
+            let mut open = self.show_help;
+            egui::Window::new(s.help_title)
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.monospace(s.help_body);
+                });
+            self.show_help = open;
+        }
     }
 }
