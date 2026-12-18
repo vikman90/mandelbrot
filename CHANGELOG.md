@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- Removed the 3 legacy 2014 palettes (`Classic Spectrum`, `Classic Copper`, `Classic Ocean`) and `rgb_from_wavelength`, keeping the 6 default palettes (`Ultra Fractal`, `Inferno`, `Viridis`, `Turbo`, `Electric`, `Monochrome`) on keys `1`–`6`.
+
 ### Changed
 - **Instant zero-recompute palette coloring (CPU + GPU)**:
   - Exposed `mandelbrot_core::recolor_smooth_iters` and cached `smooth_iters` on CPU (main canvas and Julia inset preview).

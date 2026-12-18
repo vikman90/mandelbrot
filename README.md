@@ -11,7 +11,7 @@ A fast, cross-platform fractal explorer and multi-backend compute benchmark writ
 | Mandelbrot Overview (`ultra-fractal`) | Seahorse Valley (`inferno`) |
 | :---: | :---: |
 | ![Mandelbrot Overview](docs/images/mandelbrot-overview.png) | ![Seahorse Valley](docs/images/seahorse-valley.png) |
-| **Julia: Spiral Island (`electric`)** | **Burning Ship (`classic-copper`, 2014)** |
+| **Julia: Spiral Island (`electric`)** | **Burning Ship (`inferno`)** |
 | ![Julia Spiral Island](docs/images/julia-dendrite.png) | ![Burning Ship](docs/images/burning-ship.png) |
 
 *All four images above were rendered directly by `mandelbrot-cli` in 5–21 ms each at 1280×720 on CPU AVX2+FMA.*
@@ -34,7 +34,7 @@ A fast, cross-platform fractal explorer and multi-backend compute benchmark writ
   - **"Benchmark Current View"** button comparing all available CPU/GPU backends on the exact viewport you are exploring, with CSV and JSON export.
 - **Visual Quality & UX**:
   - Smooth normalized coloring, adaptive iteration scaling, analytical cardioid/period-2 bulb skip, and Brent's power-of-2 periodicity detection.
-  - All **3 classic 2014 palettes** (`Classic Spectrum`, `Classic Copper`, `Classic Ocean`) plus 6 modern palettes (`Ultra Fractal`, `Inferno`, `Viridis`, `Turbo`, `Electric`, `Monochrome`) and live palette cycling.
+  - 6 built-in palettes (`Ultra Fractal`, `Inferno`, `Viridis`, `Turbo`, `Electric`, `Monochrome`) and live zero-recompute palette cycling.
   - Curated bookmarks across all 3 fractals, persistent preferences, high-resolution export presets up to **4K UHD (3840×2160)**, and **English / Español / Italiano** localization.
 - **Zero Qt Dependency**: Native single-binary desktop GUI built with `egui`/`eframe` + zero-copy `wgpu` textures, plus a headless CLI renderer/benchmarker.
 
@@ -155,7 +155,7 @@ Force a specific graphics API (useful for benchmarking or older GPUs like Intel 
 | `Shift` (hold) | **3× turbo speed** (pan, keyboard zoom & mouse wheel) |
 | `Ctrl` (hold) | **0.25× precision** (pan, keyboard zoom & mouse wheel) |
 | `Space` | Lock / unlock Julia preview parameter `c` |
-| `1` – `9` | Switch palette |
+| `1` – `6` | Switch palette |
 | `R` | Reset view |
 | `P` | Toggle Performance Analyzer panel |
 | `H` | Toggle telemetry HUD |
