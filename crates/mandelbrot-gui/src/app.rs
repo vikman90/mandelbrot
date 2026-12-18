@@ -11,7 +11,7 @@ use mandelbrot_gpu::{
     GpuAdapterInfo, GpuBackendPreference, GpuHeadlessEngine, GpuPipeline, GpuPrecisionMode,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -152,6 +152,16 @@ struct CpuResult {
     output: RenderOutput,
 }
 
+struct GpuTimingEvent {
+    submit_ms: f64,
+    gpu_ms: f64,
+    width: u32,
+    height: u32,
+    backend_name: String,
+    precision_label: String,
+    effective_max_iter: u32,
+}
+
 struct GpuState {
     render_state: eframe::egui_wgpu::RenderState,
     pipeline: GpuPipeline,
@@ -208,7 +218,14 @@ impl GpuState {
         self.height = h;
     }
 
-    fn render(&mut self, req: &RenderRequest, precision: GpuPrecisionMode) -> RenderStats {
+    fn render(
+        &mut self,
+        req: &RenderRequest,
+        precision: GpuPrecisionMode,
+        in_flight: &Arc<AtomicBool>,
+        timing_tx: &Sender<GpuTimingEvent>,
+        egui_ctx: &egui::Context,
+    ) {
         let w = req.viewport.width.max(1);
         let h = req.viewport.height.max(1);
         self.ensure_size(w, h);
@@ -225,34 +242,39 @@ impl GpuState {
                 });
         self.pipeline.encode_pass(&mut encoder, &self.target_view);
         self.render_state.queue.submit(Some(encoder.finish()));
-        let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let submit_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let submitted_at = Instant::now();
 
-        RenderStats {
-            backend_name: format!(
-                "GPU wgpu {} ({})",
-                if use_df64 { "df64" } else { "f32" },
-                self.info.backend
-            ),
-            precision_label: if use_df64 {
-                "df64 (emulated)".to_string()
-            } else {
-                "f32".to_string()
-            },
-            width: w,
-            height: h,
-            effective_max_iter: req.params.effective_max_iter(req.viewport.scale, w),
-            total_iterations: 0,
-            avg_iterations: 0.0,
-            interior_pixels: 0,
-            cardioid_skipped: 0,
-            periodicity_skipped: 0,
-            timings: FrameTimings {
-                compute_ms,
-                color_ms: 0.0,
-                upload_ms: 0.0,
-                total_ms: compute_ms,
-            },
-        }
+        let backend_name = format!(
+            "GPU wgpu {} ({})",
+            if use_df64 { "df64" } else { "f32" },
+            self.info.backend
+        );
+        let precision_label = if use_df64 {
+            "df64 (emulated)".to_string()
+        } else {
+            "f32".to_string()
+        };
+        let effective_max_iter = req.params.effective_max_iter(req.viewport.scale, w);
+
+        in_flight.store(true, Ordering::SeqCst);
+        let flag = Arc::clone(in_flight);
+        let tx = timing_tx.clone();
+        let ctx = egui_ctx.clone();
+        self.render_state.queue.on_submitted_work_done(move || {
+            let gpu_ms = submitted_at.elapsed().as_secs_f64() * 1000.0;
+            flag.store(false, Ordering::SeqCst);
+            let _ = tx.send(GpuTimingEvent {
+                submit_ms,
+                gpu_ms,
+                width: w,
+                height: h,
+                backend_name,
+                precision_label,
+                effective_max_iter,
+            });
+            ctx.request_repaint();
+        });
     }
 }
 
@@ -311,6 +333,9 @@ pub struct MandelbrotApp {
 
     // Backends
     gpu: Option<GpuState>,
+    gpu_in_flight: Arc<AtomicBool>,
+    gpu_timing_tx: Sender<GpuTimingEvent>,
+    gpu_timing_rx: Receiver<GpuTimingEvent>,
     cpu_tx: Sender<CpuJob>,
     cpu_rx: Receiver<CpuResult>,
     cpu_gen: Arc<AtomicU64>,
@@ -338,6 +363,8 @@ impl MandelbrotApp {
             settings.backend = ActiveBackend::CpuAvx2;
         }
 
+        let (gpu_timing_tx, gpu_timing_rx) = mpsc::channel::<GpuTimingEvent>();
+        let gpu_in_flight = Arc::new(AtomicBool::new(false));
         let (job_tx, job_rx) = mpsc::channel::<CpuJob>();
         let (res_tx, res_rx) = mpsc::channel::<CpuResult>();
         let gen = Arc::new(AtomicU64::new(0));
@@ -402,6 +429,9 @@ impl MandelbrotApp {
             cursor_complex: None,
             last_canvas_size: Vec2::new(1280.0, 720.0),
             gpu,
+            gpu_in_flight,
+            gpu_timing_tx,
+            gpu_timing_rx,
             cpu_tx: job_tx,
             cpu_rx: res_rx,
             cpu_gen: gen,
@@ -467,6 +497,38 @@ impl MandelbrotApp {
         });
         self.cpu_pending = true;
         self.dirty = false;
+    }
+
+    fn poll_gpu_timings(&mut self, ctx: &egui::Context) {
+        if let Some(gpu) = &self.gpu {
+            gpu.render_state.device.poll(wgpu::Maintain::Poll);
+        }
+        while let Ok(ev) = self.gpu_timing_rx.try_recv() {
+            let timings = FrameTimings {
+                compute_ms: ev.gpu_ms,
+                color_ms: 0.0,
+                upload_ms: ev.submit_ms,
+                total_ms: ev.submit_ms + ev.gpu_ms,
+            };
+            let stats = RenderStats {
+                backend_name: ev.backend_name,
+                precision_label: ev.precision_label,
+                width: ev.width,
+                height: ev.height,
+                effective_max_iter: ev.effective_max_iter,
+                total_iterations: 0,
+                avg_iterations: 0.0,
+                interior_pixels: 0,
+                cardioid_skipped: 0,
+                periodicity_skipped: 0,
+                timings,
+            };
+            self.history.push(timings);
+            self.last_stats = stats;
+        }
+        if self.gpu_in_flight.load(Ordering::SeqCst) {
+            ctx.request_repaint();
+        }
     }
 
     fn poll_cpu_results(&mut self, ctx: &egui::Context) {
@@ -755,6 +817,7 @@ impl eframe::App for MandelbrotApp {
             }
         }
 
+        self.poll_gpu_timings(ctx);
         self.poll_cpu_results(ctx);
         self.handle_keyboard(ctx, dt);
 
@@ -1085,13 +1148,19 @@ impl eframe::App for MandelbrotApp {
                 // Trigger render if needed
                 if self.dirty {
                     if self.backend.is_gpu() {
-                        if let Some(mut gpu) = self.gpu.take() {
-                            let req = self.current_request();
-                            let stats = gpu.render(&req, self.backend.gpu_precision());
-                            self.history.push(stats.timings);
-                            self.last_stats = stats;
-                            self.gpu = Some(gpu);
-                            self.dirty = false;
+                        if !self.gpu_in_flight.load(Ordering::SeqCst) {
+                            if let Some(mut gpu) = self.gpu.take() {
+                                let req = self.current_request();
+                                gpu.render(
+                                    &req,
+                                    self.backend.gpu_precision(),
+                                    &self.gpu_in_flight,
+                                    &self.gpu_timing_tx,
+                                    ctx,
+                                );
+                                self.gpu = Some(gpu);
+                                self.dirty = false;
+                            }
                         }
                     } else {
                         self.submit_cpu_job();
