@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use mandelbrot_core::{
     export_csv, export_json, find_bookmark, format_markdown_table, save_rgba_image, BenchmarkRow,
     Complex64, CpuBackendKind, CpuEngine, FractalEngine, FractalKind, FractalParams, PaletteId,
-    RenderRequest, Viewport, BOOKMARKS,
+    PerturbationEngine, RenderRequest, Viewport, BOOKMARKS, MIN_DEEP_SCALE,
 };
 use mandelbrot_gpu::{GpuBackendPreference, GpuHeadlessEngine, GpuPrecisionMode};
 use std::path::PathBuf;
@@ -23,6 +23,7 @@ enum BackendArg {
     CpuScalar,
     CpuRayon,
     CpuAvx2,
+    CpuPerturbation,
     GpuF32,
     GpuDf64,
     GpuAuto,
@@ -42,10 +43,10 @@ enum Commands {
         fractal: Option<FractalKind>,
         #[arg(long)]
         bookmark: Option<String>,
-        #[arg(long)]
-        center_x: Option<f64>,
-        #[arg(long)]
-        center_y: Option<f64>,
+        #[arg(long, allow_hyphen_values = true)]
+        center_x: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        center_y: Option<String>,
         #[arg(long)]
         scale: Option<f64>,
         #[arg(long)]
@@ -113,8 +114,8 @@ fn build_request_from_args(
     height: u32,
     fractal: Option<FractalKind>,
     bookmark: Option<&str>,
-    center_x: Option<f64>,
-    center_y: Option<f64>,
+    center_x: Option<String>,
+    center_y: Option<String>,
     scale: Option<f64>,
     julia_re: Option<f64>,
     julia_im: Option<f64>,
@@ -151,14 +152,31 @@ fn build_request_from_args(
     if let Some(k) = fractal {
         req.params.kind = k;
     }
-    if let Some(cx) = center_x {
-        req.viewport.center_x = cx;
-    }
-    if let Some(cy) = center_y {
-        req.viewport.center_y = cy;
-    }
     if let Some(s) = scale {
-        req.viewport.scale = s.max(1e-15);
+        req.viewport.scale = s.clamp(MIN_DEEP_SCALE, 1.0);
+    }
+    if center_x.is_some() || center_y.is_some() {
+        let rx = center_x
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_string)
+            .unwrap_or_else(|| req.viewport.center_x.to_string());
+        let ry = center_y
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_string)
+            .unwrap_or_else(|| req.viewport.center_y.to_string());
+        let needs_deep = req.viewport.scale < 1e-11 || rx.len() > 15 || ry.len() > 15;
+        if needs_deep {
+            req.viewport = Viewport::new_deep(&rx, &ry, req.viewport.scale, width, height)?;
+        } else {
+            if let Ok(cx) = rx.parse::<f64>() {
+                req.viewport.center_x = cx;
+            }
+            if let Ok(cy) = ry.parse::<f64>() {
+                req.viewport.center_y = cy;
+            }
+        }
     }
     if let Some(re) = julia_re {
         req.params.julia_c.re = re;
@@ -248,6 +266,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     CpuEngine::new(CpuBackendKind::RayonMultiThread).render(&req)
                 }
                 BackendArg::CpuAvx2 => CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req),
+                BackendArg::CpuPerturbation => PerturbationEngine::new().render(&req),
                 BackendArg::GpuF32 => GpuHeadlessEngine::new(gpu_backend, GpuPrecisionMode::F32)
                     .map_err(|e| e.to_string())?
                     .render(&req),
@@ -349,6 +368,45 @@ fn run(cli: Cli) -> Result<(), String> {
                 if matches!(kind, CpuBackendKind::ScalarSingleThread) {
                     baseline_ms = med_total;
                 }
+                let stats = last_stats.unwrap();
+                let mp_s = (stats.pixels() as f64 / 1_000_000.0) / (med_total / 1000.0);
+                let giter_s =
+                    (stats.total_iterations as f64 / 1_000_000_000.0) / (med_compute / 1000.0);
+                rows.push(BenchmarkRow {
+                    backend: stats.backend_name,
+                    precision: stats.precision_label,
+                    total_ms: med_total,
+                    compute_ms: med_compute,
+                    color_ms: med_color,
+                    megapixels_per_sec: mp_s,
+                    giga_iters_per_sec: giter_s,
+                    speedup: if baseline_ms > 0.0 {
+                        baseline_ms / med_total
+                    } else {
+                        1.0
+                    },
+                });
+            }
+
+            if req.viewport.needs_deep_precision() {
+                let engine = PerturbationEngine::new();
+                for _ in 0..warmup {
+                    let _ = engine.render(&req);
+                }
+                let mut totals = Vec::with_capacity(runs);
+                let mut computes = Vec::with_capacity(runs);
+                let mut colors = Vec::with_capacity(runs);
+                let mut last_stats = None;
+                for _ in 0..runs {
+                    let out = engine.render(&req);
+                    totals.push(out.stats.timings.total_ms);
+                    computes.push(out.stats.timings.compute_ms);
+                    colors.push(out.stats.timings.color_ms);
+                    last_stats = Some(out.stats);
+                }
+                let med_total = median(totals);
+                let med_compute = median(computes);
+                let med_color = median(colors);
                 let stats = last_stats.unwrap();
                 let mp_s = (stats.pixels() as f64 / 1_000_000.0) / (med_total / 1000.0);
                 let giter_s =
