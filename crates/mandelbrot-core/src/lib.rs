@@ -251,6 +251,51 @@ mod tests {
     }
 
     #[test]
+    fn avx2_periodicity_skips_julia_interior_holes() {
+        let rabbit = find_bookmark("julia-rabbit").expect("julia-rabbit bookmark");
+        let req = RenderRequest {
+            viewport: Viewport::new(0.0, 0.0, 2e-4, 128, 72),
+            params: FractalParams {
+                kind: FractalKind::Julia,
+                julia_c: rabbit.julia_c,
+                max_iterations: 2000,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                escape_radius: 16.0,
+            },
+            palette: rabbit.palette,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let scalar = CpuEngine::new(CpuBackendKind::ScalarSingleThread).render(&req);
+        let simd = CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req);
+
+        assert!(
+            simd.stats.periodicity_skipped > simd.stats.pixels() / 2,
+            "expected >50% periodicity skip in Julia interior, got {}/{}",
+            simd.stats.periodicity_skipped,
+            simd.stats.pixels()
+        );
+        assert!(
+            simd.stats.avg_iterations < 250.0,
+            "expected low avg iterations via periodicity exit, got {:.1}",
+            simd.stats.avg_iterations
+        );
+
+        let si_s = scalar.smooth_iters.as_ref().unwrap();
+        let si_v = simd.smooth_iters.as_ref().unwrap();
+        let class_mismatches = si_s
+            .iter()
+            .zip(si_v.iter())
+            .filter(|(&a, &b)| (a < 0.0) != (b < 0.0))
+            .count();
+        assert_eq!(
+            class_mismatches, 0,
+            "interior/exterior classification mismatch between scalar and AVX2"
+        );
+    }
+
+    #[test]
     fn frame_history_and_benchmark_exporters() {
         let mut hist = FrameHistory::new(4);
         for ms in [10.0, 20.0, 30.0, 40.0, 50.0] {

@@ -212,6 +212,15 @@ unsafe fn eval_row_avx2(
         let mut iters = v_zero;
         let mut final_mag_sq = _mm256_add_pd(zr2, zi2);
 
+        // Brent's power-of-2 cycle detection for deep interior regions (Fatou basins / bulbs).
+        let mut old_zr = zr;
+        let mut old_zi = zi;
+        let mut period = 0u32;
+        let mut next_period = 16u32;
+        let check_period = max_iter >= 64;
+        let v_tol = _mm256_set1_pd(1e-13);
+        let mut periodic = v_zero;
+
         for _ in 0..max_iter {
             let mag_sq = _mm256_add_pd(zr2, zi2);
             let still_in = _mm256_cmp_pd(mag_sq, v_escape, _CMP_LE_OQ);
@@ -248,17 +257,42 @@ unsafe fn eval_row_avx2(
             zr2 = _mm256_mul_pd(zr, zr);
             zi2 = _mm256_mul_pd(zi, zi);
             iters = _mm256_add_pd(iters, _mm256_and_pd(active, v_one));
+
+            if check_period {
+                let dr = _mm256_andnot_pd(v_sign_mask, _mm256_sub_pd(zr, old_zr));
+                let di = _mm256_andnot_pd(v_sign_mask, _mm256_sub_pd(zi, old_zi));
+                let close_r = _mm256_cmp_pd(dr, v_tol, _CMP_LT_OQ);
+                let close_i = _mm256_cmp_pd(di, v_tol, _CMP_LT_OQ);
+                let hit = _mm256_and_pd(active, _mm256_and_pd(close_r, close_i));
+                let hit_bits = _mm256_movemask_pd(hit);
+                if hit_bits != 0 {
+                    counters.periodicity_skipped += hit_bits.count_ones() as u64;
+                    periodic = _mm256_or_pd(periodic, hit);
+                    active = _mm256_andnot_pd(hit, active);
+                    if _mm256_movemask_pd(active) == 0 {
+                        break;
+                    }
+                }
+                period += 1;
+                if period >= next_period {
+                    old_zr = zr;
+                    old_zi = zi;
+                    period = 0;
+                    next_period = next_period.saturating_mul(2);
+                }
+            }
         }
 
-        // Any lane still active after `max_iter` iterations did not escape within the budget.
+        // Any lane still active after `max_iter` iterations or caught in a periodic cycle is interior.
         let mut it_arr = [0.0f64; 4];
         let mut mag_arr = [0.0f64; 4];
         _mm256_storeu_pd(it_arr.as_mut_ptr(), iters);
         _mm256_storeu_pd(mag_arr.as_mut_ptr(), final_mag_sq);
-        let interior_mask = _mm256_movemask_pd(active);
+        let all_interior = _mm256_or_pd(active, periodic);
+        let interior_mask = _mm256_movemask_pd(all_interior);
 
         // Cardioid/bulb pixels were already counted as interior earlier; avoid double counting
-        // by only counting `active` lanes that never escaped.
+        // by only counting `active` / `periodic` lanes that started outside cardioid/bulb.
         counters.interior_pixels += interior_mask.count_ones() as u64;
 
         for lane in 0..4 {
