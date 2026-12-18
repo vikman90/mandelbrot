@@ -13,6 +13,7 @@ pub mod palette;
 pub mod viewport;
 
 pub use bookmarks::{find_bookmark, Bookmark, BOOKMARKS};
+pub use cpu::scalar::recolor_smooth_iters;
 pub use engine::{CpuBackendKind, CpuEngine, FractalEngine, RenderOutput, RenderRequest};
 pub use export::{save_rgba_image, ExportError};
 pub use fractal::{
@@ -293,6 +294,36 @@ mod tests {
             class_mismatches, 0,
             "interior/exterior classification mismatch between scalar and AVX2"
         );
+    }
+
+    #[test]
+    fn recolor_smooth_iters_matches_full_render() {
+        let engine = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+        let base_req = RenderRequest {
+            viewport: Viewport::default_for(FractalKind::Mandelbrot, 160, 90),
+            params: FractalParams {
+                max_iterations: 256,
+                adaptive_iterations: false,
+                ..Default::default()
+            },
+            palette: PaletteId::UltraFractal,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let base_out = engine.render(&base_req);
+        let smooth = base_out.smooth_iters.as_ref().expect("CPU smooth_iters");
+
+        let (recolored, color_ms) =
+            recolor_smooth_iters(smooth, PaletteId::Inferno, 256, 0.37, 2.5, true);
+        assert!(color_ms >= 0.0);
+
+        let full_out = engine.render(&RenderRequest {
+            palette: PaletteId::Inferno,
+            palette_offset: 0.37,
+            palette_density: 2.5,
+            ..base_req
+        });
+        assert_eq!(recolored, full_out.rgba);
     }
 
     #[test]

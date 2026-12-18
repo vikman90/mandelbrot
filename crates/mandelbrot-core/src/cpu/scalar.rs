@@ -210,6 +210,23 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
     }
 }
 
+/// Recolors a cached smooth-iteration buffer without recomputing the fractal.
+///
+/// Returns `(rgba8_pixels, color_ms)`.
+pub fn recolor_smooth_iters(
+    smooth_iters: &[f32],
+    palette: crate::palette::PaletteId,
+    max_iter: u32,
+    offset: f32,
+    density: f32,
+    parallel: bool,
+) -> (Vec<u8>, f64) {
+    let t0 = Instant::now();
+    let rgba = colorize_buffer(smooth_iters, palette, max_iter, offset, density, parallel);
+    let color_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    (rgba, color_ms)
+}
+
 /// Maps a smooth-iteration buffer into packed RGBA8 pixels using the shared `PaletteLut`.
 pub(crate) fn colorize_buffer(
     smooth_iters: &[f32],
