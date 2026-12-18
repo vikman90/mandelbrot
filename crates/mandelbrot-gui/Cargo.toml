@@ -1,0 +1,24 @@
+[package]
+name = "mandelbrot-gui"
+description = "Cross-platform interactive fractal explorer built with egui/eframe and wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mandelbrot-gui"
+path = "src/main.rs"
+
+[dependencies]
+mandelbrot-core = { path = "../mandelbrot-core" }
+mandelbrot-gpu = { path = "../mandelbrot-gpu" }
+eframe.workspace = true
+egui.workspace = true
+wgpu.workspace = true
+clap.workspace = true
+image.workspace = true
+rfd.workspace = true
+serde.workspace = true

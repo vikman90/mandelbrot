@@ -1,0 +1,1172 @@
+use egui::{
+    Color32, ColorImage, CornerRadius, Key, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
+    TextureId, TextureOptions, Vec2,
+};
+use mandelbrot_core::{
+    save_rgba_image, BenchmarkRow, Complex64, CpuBackendKind, CpuEngine, FractalEngine,
+    FractalKind, FractalParams, FrameHistory, FrameTimings, PaletteId, RenderOutput, RenderRequest,
+    RenderStats, Viewport, BOOKMARKS,
+};
+use mandelbrot_gpu::{
+    GpuAdapterInfo, GpuBackendPreference, GpuHeadlessEngine, GpuPipeline, GpuPrecisionMode,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use crate::i18n::Language;
+use crate::ui::perf_panel;
+
+/// Selectable compute backend inside the GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ActiveBackend {
+    CpuScalar,
+    CpuRayon,
+    CpuAvx2,
+    #[default]
+    GpuAuto,
+    GpuF32,
+    GpuDf64,
+}
+
+impl ActiveBackend {
+    pub const ALL: [ActiveBackend; 6] = [
+        ActiveBackend::GpuAuto,
+        ActiveBackend::GpuF32,
+        ActiveBackend::GpuDf64,
+        ActiveBackend::CpuAvx2,
+        ActiveBackend::CpuRayon,
+        ActiveBackend::CpuScalar,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ActiveBackend::CpuScalar => "CPU Scalar 1T (f64)",
+            ActiveBackend::CpuRayon => "CPU Rayon (f64)",
+            ActiveBackend::CpuAvx2 => "CPU AVX2+FMA (f64)",
+            ActiveBackend::GpuAuto => "GPU wgpu Auto (f32/df64)",
+            ActiveBackend::GpuF32 => "GPU wgpu Fast (f32)",
+            ActiveBackend::GpuDf64 => "GPU wgpu Deep (df64)",
+        }
+    }
+
+    pub fn is_gpu(self) -> bool {
+        matches!(
+            self,
+            ActiveBackend::GpuAuto | ActiveBackend::GpuF32 | ActiveBackend::GpuDf64
+        )
+    }
+
+    pub fn gpu_precision(self) -> GpuPrecisionMode {
+        match self {
+            ActiveBackend::GpuF32 => GpuPrecisionMode::F32,
+            ActiveBackend::GpuDf64 => GpuPrecisionMode::Df64,
+            _ => GpuPrecisionMode::Auto,
+        }
+    }
+
+    pub fn cpu_kind(self) -> CpuBackendKind {
+        match self {
+            ActiveBackend::CpuScalar => CpuBackendKind::ScalarSingleThread,
+            ActiveBackend::CpuRayon => CpuBackendKind::RayonMultiThread,
+            _ => CpuBackendKind::SimdAvx2Rayon,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+enum ExportPreset {
+    #[default]
+    CurrentWindow,
+    Hd1080,
+    Qhd1440,
+    Uhd4k,
+}
+
+impl ExportPreset {
+    const ALL: [ExportPreset; 4] = [
+        ExportPreset::CurrentWindow,
+        ExportPreset::Hd1080,
+        ExportPreset::Qhd1440,
+        ExportPreset::Uhd4k,
+    ];
+
+    fn dimensions(self, current: (u32, u32)) -> (u32, u32) {
+        match self {
+            ExportPreset::CurrentWindow => current,
+            ExportPreset::Hd1080 => (1920, 1080),
+            ExportPreset::Qhd1440 => (2560, 1440),
+            ExportPreset::Uhd4k => (3840, 2160),
+        }
+    }
+
+    fn label(self, current_label: &str) -> &str {
+        match self {
+            ExportPreset::CurrentWindow => current_label,
+            ExportPreset::Hd1080 => "1920×1080 (Full HD)",
+            ExportPreset::Qhd1440 => "2560×1440 (2K QHD)",
+            ExportPreset::Uhd4k => "3840×2160 (4K UHD)",
+        }
+    }
+}
+
+/// Persisted user preferences saved across sessions via `eframe` storage.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSettings {
+    language: Language,
+    backend: ActiveBackend,
+    palette: PaletteId,
+    adaptive_iterations: bool,
+    smooth_coloring: bool,
+    show_hud: bool,
+    show_perf_panel: bool,
+    show_controls: bool,
+}
+
+impl Default for PersistedSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::detect_system(),
+            backend: ActiveBackend::GpuAuto,
+            palette: PaletteId::UltraFractal,
+            adaptive_iterations: true,
+            smooth_coloring: true,
+            show_hud: true,
+            show_perf_panel: false,
+            show_controls: true,
+        }
+    }
+}
+
+struct CpuJob {
+    generation: u64,
+    backend: CpuBackendKind,
+    request: RenderRequest,
+}
+
+struct CpuResult {
+    generation: u64,
+    output: RenderOutput,
+}
+
+struct GpuState {
+    render_state: eframe::egui_wgpu::RenderState,
+    pipeline: GpuPipeline,
+    target_tex: wgpu::Texture,
+    target_view: wgpu::TextureView,
+    egui_tex_id: TextureId,
+    width: u32,
+    height: u32,
+    info: GpuAdapterInfo,
+}
+
+impl GpuState {
+    fn new(render_state: eframe::egui_wgpu::RenderState) -> Self {
+        let info = GpuAdapterInfo::from_wgpu(&render_state.adapter);
+        let pipeline = GpuPipeline::new(&render_state.device, wgpu::TextureFormat::Rgba8Unorm);
+        let (width, height) = (1, 1);
+        let (target_tex, target_view) = create_target_texture(&render_state.device, width, height);
+        let egui_tex_id = render_state.renderer.write().register_native_texture(
+            &render_state.device,
+            &target_view,
+            wgpu::FilterMode::Linear,
+        );
+        Self {
+            render_state,
+            pipeline,
+            target_tex,
+            target_view,
+            egui_tex_id,
+            width,
+            height,
+            info,
+        }
+    }
+
+    fn ensure_size(&mut self, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.width == w && self.height == h {
+            return;
+        }
+        let (tex, view) = create_target_texture(&self.render_state.device, w, h);
+        self.render_state
+            .renderer
+            .write()
+            .update_egui_texture_from_wgpu_texture(
+                &self.render_state.device,
+                &view,
+                wgpu::FilterMode::Linear,
+                self.egui_tex_id,
+            );
+        self.target_tex = tex;
+        self.target_view = view;
+        self.width = w;
+        self.height = h;
+    }
+
+    fn render(&mut self, req: &RenderRequest, precision: GpuPrecisionMode) -> RenderStats {
+        let w = req.viewport.width.max(1);
+        let h = req.viewport.height.max(1);
+        self.ensure_size(w, h);
+
+        let t0 = Instant::now();
+        let use_df64 = self
+            .pipeline
+            .prepare(&self.render_state.queue, req, precision);
+        let mut encoder =
+            self.render_state
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("mandelbrot_gui_encoder"),
+                });
+        self.pipeline.encode_pass(&mut encoder, &self.target_view);
+        self.render_state.queue.submit(Some(encoder.finish()));
+        let compute_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        RenderStats {
+            backend_name: format!(
+                "GPU wgpu {} ({})",
+                if use_df64 { "df64" } else { "f32" },
+                self.info.backend
+            ),
+            precision_label: if use_df64 {
+                "df64 (emulated)".to_string()
+            } else {
+                "f32".to_string()
+            },
+            width: w,
+            height: h,
+            effective_max_iter: req.params.effective_max_iter(req.viewport.scale, w),
+            total_iterations: 0,
+            avg_iterations: 0.0,
+            interior_pixels: 0,
+            cardioid_skipped: 0,
+            periodicity_skipped: 0,
+            timings: FrameTimings {
+                compute_ms,
+                color_ms: 0.0,
+                upload_ms: 0.0,
+                total_ms: compute_ms,
+            },
+        }
+    }
+}
+
+fn create_target_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mandelbrot_gui_target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+pub struct MandelbrotApp {
+    language: Language,
+    backend: ActiveBackend,
+    gpu_pref: GpuBackendPreference,
+    viewport: Viewport,
+    params: FractalParams,
+    palette: PaletteId,
+    palette_offset: f32,
+    palette_density: f32,
+    animate_palette: bool,
+
+    // UI state
+    show_controls: bool,
+    show_perf_panel: bool,
+    show_hud: bool,
+    export_preset: ExportPreset,
+    status_toast: Option<(String, Instant)>,
+
+    // Interactive Julia inset preview
+    julia_preview_enabled: bool,
+    julia_locked: bool,
+    julia_preview_c: Complex64,
+    julia_preview_tex: Option<TextureHandle>,
+    julia_preview_dirty: bool,
+    saved_mandelbrot_viewport: Option<Viewport>,
+
+    // Cursor info
+    cursor_complex: Option<Complex64>,
+    last_canvas_size: Vec2,
+
+    // Backends
+    gpu: Option<GpuState>,
+    cpu_tx: Sender<CpuJob>,
+    cpu_rx: Receiver<CpuResult>,
+    cpu_gen: Arc<AtomicU64>,
+    cpu_tex: Option<TextureHandle>,
+    cpu_pending: bool,
+    dirty: bool,
+
+    // Performance telemetry
+    last_stats: RenderStats,
+    history: FrameHistory,
+    bench_rx: Option<Receiver<Vec<BenchmarkRow>>>,
+    bench_rows: Vec<BenchmarkRow>,
+    last_frame_instant: Instant,
+}
+
+impl MandelbrotApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, gpu_pref: GpuBackendPreference) -> Self {
+        let mut settings: PersistedSettings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
+
+        let gpu = cc.wgpu_render_state.clone().map(GpuState::new);
+        if gpu.is_none() && settings.backend.is_gpu() {
+            settings.backend = ActiveBackend::CpuAvx2;
+        }
+
+        let (job_tx, job_rx) = mpsc::channel::<CpuJob>();
+        let (res_tx, res_rx) = mpsc::channel::<CpuResult>();
+        let gen = Arc::new(AtomicU64::new(0));
+        let worker_gen = Arc::clone(&gen);
+        let egui_ctx = cc.egui_ctx.clone();
+
+        thread::Builder::new()
+            .name("mandelbrot-cpu-worker".to_string())
+            .spawn(move || {
+                while let Ok(mut job) = job_rx.recv() {
+                    // Drain stale queued requests so only the newest viewport is rendered.
+                    while let Ok(newer) = job_rx.try_recv() {
+                        job = newer;
+                    }
+                    if job.generation < worker_gen.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let engine = CpuEngine::new(job.backend);
+                    let output = engine.render(&job.request);
+                    if job.generation >= worker_gen.load(Ordering::Relaxed) {
+                        let _ = res_tx.send(CpuResult {
+                            generation: job.generation,
+                            output,
+                        });
+                        egui_ctx.request_repaint();
+                    }
+                }
+            })
+            .expect("failed to spawn CPU render worker");
+
+        let params = FractalParams {
+            kind: FractalKind::Mandelbrot,
+            julia_c: Complex64::new(-0.8, 0.156),
+            max_iterations: 512,
+            adaptive_iterations: settings.adaptive_iterations,
+            smooth_coloring: settings.smooth_coloring,
+            escape_radius: 16.0,
+        };
+        let viewport = Viewport::default_for(params.kind, 1280, 720);
+
+        Self {
+            language: settings.language,
+            backend: settings.backend,
+            gpu_pref,
+            viewport,
+            params,
+            palette: settings.palette,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+            animate_palette: false,
+            show_controls: settings.show_controls,
+            show_perf_panel: settings.show_perf_panel,
+            show_hud: settings.show_hud,
+            export_preset: ExportPreset::CurrentWindow,
+            status_toast: None,
+            julia_preview_enabled: true,
+            julia_locked: false,
+            julia_preview_c: Complex64::new(-0.8, 0.156),
+            julia_preview_tex: None,
+            julia_preview_dirty: true,
+            saved_mandelbrot_viewport: None,
+            cursor_complex: None,
+            last_canvas_size: Vec2::new(1280.0, 720.0),
+            gpu,
+            cpu_tx: job_tx,
+            cpu_rx: res_rx,
+            cpu_gen: gen,
+            cpu_tex: None,
+            cpu_pending: false,
+            dirty: true,
+            last_stats: RenderStats::default(),
+            history: FrameHistory::new(120),
+            bench_rx: None,
+            bench_rows: Vec::new(),
+            last_frame_instant: Instant::now(),
+        }
+    }
+
+    fn current_request(&self) -> RenderRequest {
+        RenderRequest {
+            viewport: self.viewport,
+            params: self.params,
+            palette: self.palette,
+            palette_offset: self.palette_offset,
+            palette_density: self.palette_density,
+        }
+    }
+
+    fn set_toast(&mut self, msg: String) {
+        self.status_toast = Some((msg, Instant::now()));
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn switch_fractal(&mut self, kind: FractalKind) {
+        if self.params.kind == kind {
+            return;
+        }
+        if self.params.kind == FractalKind::Mandelbrot && kind == FractalKind::Julia {
+            self.saved_mandelbrot_viewport = Some(self.viewport);
+        }
+        self.params.kind = kind;
+        self.viewport = if kind == FractalKind::Mandelbrot {
+            self.saved_mandelbrot_viewport
+                .take()
+                .map(|mut vp| {
+                    vp.resize(self.viewport.width, self.viewport.height);
+                    vp
+                })
+                .unwrap_or_else(|| {
+                    Viewport::default_for(kind, self.viewport.width, self.viewport.height)
+                })
+        } else {
+            Viewport::default_for(kind, self.viewport.width, self.viewport.height)
+        };
+        self.mark_dirty();
+    }
+
+    fn submit_cpu_job(&mut self) {
+        let gen = self.cpu_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.cpu_tx.send(CpuJob {
+            generation: gen,
+            backend: self.backend.cpu_kind(),
+            request: self.current_request(),
+        });
+        self.cpu_pending = true;
+        self.dirty = false;
+    }
+
+    fn poll_cpu_results(&mut self, ctx: &egui::Context) {
+        let latest_gen = self.cpu_gen.load(Ordering::Relaxed);
+        while let Ok(res) = self.cpu_rx.try_recv() {
+            if res.generation < latest_gen {
+                continue;
+            }
+            let t_upload = Instant::now();
+            let image = ColorImage::from_rgba_unmultiplied(
+                [res.output.width as usize, res.output.height as usize],
+                &res.output.rgba,
+            );
+            match &mut self.cpu_tex {
+                Some(handle) => handle.set(image, TextureOptions::LINEAR),
+                None => {
+                    self.cpu_tex =
+                        Some(ctx.load_texture("mandelbrot_cpu", image, TextureOptions::LINEAR));
+                }
+            }
+            let upload_ms = t_upload.elapsed().as_secs_f64() * 1000.0;
+            let mut stats = res.output.stats;
+            stats.timings.upload_ms = upload_ms;
+            stats.timings.total_ms += upload_ms;
+            self.history.push(stats.timings);
+            self.last_stats = stats;
+            self.cpu_pending = false;
+        }
+    }
+
+    fn update_julia_preview(&mut self, ctx: &egui::Context) {
+        if !self.julia_preview_enabled || self.params.kind != FractalKind::Mandelbrot {
+            return;
+        }
+        if !self.julia_preview_dirty && self.julia_preview_tex.is_some() {
+            return;
+        }
+        let req = RenderRequest {
+            viewport: Viewport::default_for(FractalKind::Julia, 180, 180),
+            params: FractalParams {
+                kind: FractalKind::Julia,
+                julia_c: self.julia_preview_c,
+                max_iterations: 160,
+                adaptive_iterations: false,
+                smooth_coloring: self.params.smooth_coloring,
+                escape_radius: 16.0,
+            },
+            palette: self.palette,
+            palette_offset: self.palette_offset,
+            palette_density: self.palette_density,
+        };
+        let out = CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req);
+        let img = ColorImage::from_rgba_unmultiplied([180, 180], &out.rgba);
+        match &mut self.julia_preview_tex {
+            Some(handle) => handle.set(img, TextureOptions::LINEAR),
+            None => {
+                self.julia_preview_tex =
+                    Some(ctx.load_texture("julia_preview", img, TextureOptions::LINEAR));
+            }
+        }
+        self.julia_preview_dirty = false;
+    }
+
+    fn handle_keyboard(&mut self, ctx: &egui::Context, dt: f64) {
+        let mut changed = false;
+        let pan_speed = 420.0 * dt;
+        let zoom_rate = 2.4_f64.powf(dt);
+
+        ctx.input(|i| {
+            if i.key_down(Key::ArrowLeft) || i.key_down(Key::A) && i.modifiers.shift {
+                self.viewport.pan_pixels(pan_speed, 0.0);
+                changed = true;
+            }
+            if i.key_down(Key::ArrowRight) || i.key_down(Key::D) {
+                self.viewport.pan_pixels(-pan_speed, 0.0);
+                changed = true;
+            }
+            if i.key_down(Key::ArrowUp) || i.key_down(Key::W) {
+                self.viewport.pan_pixels(0.0, pan_speed);
+                changed = true;
+            }
+            if i.key_down(Key::ArrowDown) || i.key_down(Key::S) {
+                self.viewport.pan_pixels(0.0, -pan_speed);
+                changed = true;
+            }
+            // Original 2014 zoom keys (A = zoom+, Z = zoom-) + +/-
+            if (i.key_down(Key::A) && !i.modifiers.shift)
+                || i.key_down(Key::Plus)
+                || i.key_down(Key::Equals)
+            {
+                self.viewport.zoom_at_pixel(
+                    zoom_rate,
+                    self.viewport.width as f64 * 0.5,
+                    self.viewport.height as f64 * 0.5,
+                );
+                changed = true;
+            }
+            if i.key_down(Key::Z) || i.key_down(Key::Minus) {
+                self.viewport.zoom_at_pixel(
+                    1.0 / zoom_rate,
+                    self.viewport.width as f64 * 0.5,
+                    self.viewport.height as f64 * 0.5,
+                );
+                changed = true;
+            }
+            if i.key_pressed(Key::R) {
+                self.viewport = Viewport::default_for(
+                    self.params.kind,
+                    self.viewport.width,
+                    self.viewport.height,
+                );
+                changed = true;
+            }
+            if i.key_pressed(Key::H) {
+                self.show_hud = !self.show_hud;
+            }
+            if i.key_pressed(Key::P) {
+                self.show_perf_panel = !self.show_perf_panel;
+            }
+            if i.key_pressed(Key::Space) && self.params.kind == FractalKind::Mandelbrot {
+                self.julia_locked = !self.julia_locked;
+            }
+            if i.key_pressed(Key::F11) {
+                let is_fs = i.viewport().fullscreen.unwrap_or(false);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fs));
+            }
+            if i.key_pressed(Key::Escape) && i.viewport().fullscreen.unwrap_or(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            // Digit keys 1..=9 switch palettes quickly.
+            for (idx, &key) in [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ]
+            .iter()
+            .enumerate()
+            {
+                if i.key_pressed(key) {
+                    self.palette = PaletteId::ALL[idx];
+                    self.julia_preview_dirty = true;
+                    changed = true;
+                }
+            }
+        });
+
+        if changed {
+            self.mark_dirty();
+        }
+    }
+
+    fn export_current_image(&mut self) {
+        let s = self.language.strings();
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .add_filter("JPEG", &["jpg", "jpeg"])
+            .set_file_name(format!("{}.png", self.params.kind.slug()))
+            .save_file()
+        else {
+            return;
+        };
+
+        let (tw, th) = self
+            .export_preset
+            .dimensions((self.viewport.width, self.viewport.height));
+        let req = RenderRequest {
+            viewport: self.viewport.scaled_to_resolution(tw, th),
+            ..self.current_request()
+        };
+
+        let out = if self.backend.is_gpu() {
+            match GpuHeadlessEngine::new(self.gpu_pref, self.backend.gpu_precision()) {
+                Ok(engine) => engine.render(&req),
+                Err(_) => CpuEngine::new(CpuBackendKind::SimdAvx2Rayon).render(&req),
+            }
+        } else {
+            CpuEngine::new(self.backend.cpu_kind()).render(&req)
+        };
+
+        match save_rgba_image(&path, out.width, out.height, &out.rgba) {
+            Ok(()) => self.set_toast(format!(
+                "{} {} ({}×{} in {:.1} ms)",
+                s.status_saved,
+                path.display(),
+                out.width,
+                out.height,
+                out.stats.timings.total_ms
+            )),
+            Err(e) => self.set_toast(format!("{}: {e}", s.status_export_error)),
+        }
+    }
+
+    fn start_benchmark_current_view(&mut self, ctx: &egui::Context) {
+        let req = self.current_request();
+        let gpu_pref = self.gpu_pref;
+        let (tx, rx) = mpsc::channel();
+        let egui_ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let mut rows = Vec::new();
+            let mut baseline_ms = 0.0;
+
+            for &kind in &CpuBackendKind::ALL {
+                let engine = CpuEngine::new(kind);
+                let out = engine.render(&req);
+                if matches!(kind, CpuBackendKind::ScalarSingleThread) {
+                    baseline_ms = out.stats.timings.total_ms.max(0.001);
+                }
+                rows.push(BenchmarkRow {
+                    backend: out.stats.backend_name.clone(),
+                    precision: out.stats.precision_label.clone(),
+                    total_ms: out.stats.timings.total_ms,
+                    compute_ms: out.stats.timings.compute_ms,
+                    color_ms: out.stats.timings.color_ms,
+                    megapixels_per_sec: out.stats.megapixels_per_sec(),
+                    giga_iters_per_sec: out.stats.giga_iters_per_sec(),
+                    speedup: baseline_ms / out.stats.timings.total_ms.max(0.001),
+                });
+            }
+
+            if let Ok(gpu) = GpuHeadlessEngine::new(gpu_pref, GpuPrecisionMode::Auto) {
+                for mode in [GpuPrecisionMode::F32, GpuPrecisionMode::Df64] {
+                    let _ = gpu.render_with_precision(&req, mode); // warmup
+                    let out = gpu.render_with_precision(&req, mode);
+                    rows.push(BenchmarkRow {
+                        backend: out.stats.backend_name.clone(),
+                        precision: out.stats.precision_label.clone(),
+                        total_ms: out.stats.timings.total_ms,
+                        compute_ms: out.stats.timings.compute_ms,
+                        color_ms: 0.0,
+                        megapixels_per_sec: out.stats.megapixels_per_sec(),
+                        giga_iters_per_sec: 0.0,
+                        speedup: baseline_ms / out.stats.timings.total_ms.max(0.001),
+                    });
+                }
+            }
+
+            let _ = tx.send(rows);
+            egui_ctx.request_repaint();
+        });
+
+        self.bench_rx = Some(rx);
+    }
+}
+
+impl eframe::App for MandelbrotApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let settings = PersistedSettings {
+            language: self.language,
+            backend: self.backend,
+            palette: self.palette,
+            adaptive_iterations: self.params.adaptive_iterations,
+            smooth_coloring: self.params.smooth_coloring,
+            show_hud: self.show_hud,
+            show_perf_panel: self.show_perf_panel,
+            show_controls: self.show_controls,
+        };
+        eframe::set_value(storage, eframe::APP_KEY, &settings);
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_frame_instant)
+            .as_secs_f64()
+            .clamp(0.001, 0.1);
+        self.last_frame_instant = now;
+
+        if self.animate_palette {
+            self.palette_offset = (self.palette_offset + dt as f32 * 0.12).rem_euclid(1.0);
+            self.julia_preview_dirty = true;
+            self.mark_dirty();
+            ctx.request_repaint();
+        }
+
+        if let Some(rx) = &self.bench_rx {
+            if let Ok(rows) = rx.try_recv() {
+                self.bench_rows = rows;
+                self.bench_rx = None;
+            }
+        }
+
+        self.poll_cpu_results(ctx);
+        self.handle_keyboard(ctx, dt);
+
+        let s = *self.language.strings();
+
+        // Top toolbar
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.toggle_value(&mut self.show_controls, format!("☰ {}", s.controls));
+                ui.separator();
+
+                for kind in FractalKind::ALL {
+                    if ui
+                        .selectable_label(self.params.kind == kind, kind.display_name())
+                        .on_hover_text(s.fractal)
+                        .clicked()
+                    {
+                        self.switch_fractal(kind);
+                    }
+                }
+                ui.separator();
+
+                egui::ComboBox::from_id_salt("backend_combo")
+                    .selected_text(self.backend.display_name())
+                    .show_ui(ui, |ui| {
+                        for backend in ActiveBackend::ALL {
+                            let enabled = !backend.is_gpu() || self.gpu.is_some();
+                            if ui
+                                .add_enabled(
+                                    enabled,
+                                    egui::SelectableLabel::new(
+                                        self.backend == backend,
+                                        backend.display_name(),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                self.backend = backend;
+                                self.history.clear();
+                                self.mark_dirty();
+                            }
+                        }
+                    });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.toggle_value(&mut self.show_perf_panel, format!("📊 {}", s.perf_analyzer));
+                    ui.toggle_value(&mut self.show_hud, s.show_hud);
+                    egui::ComboBox::from_id_salt("lang_combo")
+                        .width(84.0)
+                        .selected_text(self.language.label())
+                        .show_ui(ui, |ui| {
+                            for lang in Language::ALL {
+                                if ui
+                                    .selectable_value(&mut self.language, lang, lang.label())
+                                    .changed()
+                                {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                                        lang.strings().app_title.to_string(),
+                                    ));
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(s.language);
+                });
+            });
+        });
+
+        // Bottom status bar
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some((msg, when)) = &self.status_toast {
+                    if when.elapsed().as_secs_f32() < 5.0 {
+                        ui.colored_label(Color32::from_rgb(120, 230, 165), msg);
+                        ui.separator();
+                    }
+                }
+                ui.label(RichText::new(s.shortcuts_hint).small().weak());
+                if self.cpu_pending && !self.backend.is_gpu() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(s.rendering_preview).small());
+                    });
+                }
+            });
+        });
+
+        // Left controls drawer
+        if self.show_controls {
+            egui::SidePanel::left("controls_panel")
+                .resizable(true)
+                .default_width(260.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.heading(s.controls);
+                        ui.separator();
+
+                        ui.label(RichText::new(s.palette).strong());
+                        egui::ComboBox::from_id_salt("palette_combo")
+                            .width(ui.available_width())
+                            .selected_text(self.palette.display_name())
+                            .show_ui(ui, |ui| {
+                                for p in PaletteId::ALL {
+                                    if ui
+                                        .selectable_value(&mut self.palette, p, p.display_name())
+                                        .changed()
+                                    {
+                                        self.julia_preview_dirty = true;
+                                        self.mark_dirty();
+                                    }
+                                }
+                            });
+
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.palette_offset, 0.0..=1.0)
+                                    .text(s.palette_offset),
+                            )
+                            .changed()
+                        {
+                            self.julia_preview_dirty = true;
+                            self.mark_dirty();
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.palette_density, 0.25..=4.0)
+                                    .text(s.palette_density),
+                            )
+                            .changed()
+                        {
+                            self.julia_preview_dirty = true;
+                            self.mark_dirty();
+                        }
+                        ui.checkbox(&mut self.animate_palette, s.animate_palette);
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        let mut max_i = self.params.max_iterations;
+                        if ui
+                            .add(egui::Slider::new(&mut max_i, 64..=4096).text(s.max_iterations))
+                            .changed()
+                        {
+                            self.params.max_iterations = max_i;
+                            self.mark_dirty();
+                        }
+                        if ui
+                            .checkbox(&mut self.params.adaptive_iterations, s.adaptive_iterations)
+                            .changed()
+                        {
+                            self.mark_dirty();
+                        }
+                        if ui
+                            .checkbox(&mut self.params.smooth_coloring, s.smooth_coloring)
+                            .changed()
+                        {
+                            self.julia_preview_dirty = true;
+                            self.mark_dirty();
+                        }
+
+                        if self.params.kind == FractalKind::Mandelbrot {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.checkbox(&mut self.julia_preview_enabled, s.julia_preview);
+                            if self.julia_preview_enabled {
+                                ui.checkbox(&mut self.julia_locked, s.julia_lock);
+                                self.update_julia_preview(ctx);
+                                if let Some(tex) = &self.julia_preview_tex {
+                                    ui.add_space(4.0);
+                                    ui.image((tex.id(), Vec2::new(180.0, 180.0)));
+                                    ui.monospace(format!(
+                                        "c = {:.5} {:+.5}i",
+                                        self.julia_preview_c.re, self.julia_preview_c.im
+                                    ));
+                                    if ui.button(s.open_this_julia).clicked() {
+                                        self.params.julia_c = self.julia_preview_c;
+                                        self.switch_fractal(FractalKind::Julia);
+                                    }
+                                }
+                            }
+                        } else if self.params.kind == FractalKind::Julia {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.monospace(format!(
+                                "c = {:.6} {:+.6}i",
+                                self.params.julia_c.re, self.params.julia_c.im
+                            ));
+                            if ui.button(s.back_to_mandelbrot).clicked() {
+                                self.switch_fractal(FractalKind::Mandelbrot);
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(RichText::new(s.bookmarks).strong());
+                        for bm in BOOKMARKS {
+                            let label = bm.name_for_lang(self.language.code());
+                            if ui.selectable_label(false, label).clicked() {
+                                self.params = bm.to_params();
+                                self.viewport =
+                                    bm.to_viewport(self.viewport.width, self.viewport.height);
+                                self.palette = bm.palette;
+                                self.julia_preview_dirty = true;
+                                self.mark_dirty();
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(RichText::new(s.export_image).strong());
+                        egui::ComboBox::from_id_salt("export_preset")
+                            .width(ui.available_width())
+                            .selected_text(self.export_preset.label(s.current_window))
+                            .show_ui(ui, |ui| {
+                                for preset in ExportPreset::ALL {
+                                    ui.selectable_value(
+                                        &mut self.export_preset,
+                                        preset,
+                                        preset.label(s.current_window),
+                                    );
+                                }
+                            });
+                        if ui.button(s.export_now).clicked() {
+                            self.export_current_image();
+                        }
+
+                        ui.add_space(4.0);
+                        if ui.button(s.reset_view).clicked() {
+                            self.viewport = Viewport::default_for(
+                                self.params.kind,
+                                self.viewport.width,
+                                self.viewport.height,
+                            );
+                            self.mark_dirty();
+                        }
+                    });
+                });
+        }
+
+        // Right performance analyzer panel
+        if self.show_perf_panel {
+            let mut run_bench = false;
+            let mut export_msg = None;
+            egui::SidePanel::right("perf_panel")
+                .resizable(true)
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let gpu_info = self.gpu.as_ref().map(|g| &g.info);
+                        perf_panel::show_perf_panel(
+                            ui,
+                            &s,
+                            &self.last_stats,
+                            &self.history,
+                            gpu_info,
+                            self.bench_rx.is_some(),
+                            &self.bench_rows,
+                            &mut run_bench,
+                            &mut export_msg,
+                        );
+                    });
+                });
+            if run_bench {
+                self.start_benchmark_current_view(ctx);
+            }
+            if let Some(msg) = export_msg {
+                self.set_toast(msg);
+            }
+        }
+
+        // Central fractal canvas
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::BLACK))
+            .show(ctx, |ui| {
+                let avail = ui.available_size();
+                let ppp = ctx.pixels_per_point();
+                let target_w = (avail.x * ppp).round().max(64.0) as u32;
+                let target_h = (avail.y * ppp).round().max(64.0) as u32;
+
+                if target_w != self.viewport.width || target_h != self.viewport.height {
+                    self.viewport.resize(target_w, target_h);
+                    self.last_canvas_size = avail;
+                    self.mark_dirty();
+                }
+
+                let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+
+                // Mouse interactions
+                if response.dragged() {
+                    let delta = response.drag_delta();
+                    self.viewport
+                        .pan_pixels((delta.x * ppp) as f64, (delta.y * ppp) as f64);
+                    self.mark_dirty();
+                }
+                if response.double_clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let px = ((pos.x - rect.left()) * ppp) as f64;
+                        let py = ((pos.y - rect.top()) * ppp) as f64;
+                        self.viewport.zoom_at_pixel(2.5, px, py);
+                        self.mark_dirty();
+                    }
+                }
+                if response.hovered() {
+                    let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+                    if scroll.abs() > 0.1 {
+                        if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                            let px = ((pos.x - rect.left()) * ppp) as f64;
+                            let py = ((pos.y - rect.top()) * ppp) as f64;
+                            let factor = (1.0025_f64).powf(scroll as f64).clamp(0.5, 2.0);
+                            self.viewport.zoom_at_pixel(factor, px, py);
+                            self.mark_dirty();
+                        }
+                    }
+                    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                        let px = ((pos.x - rect.left()) * ppp) as f64;
+                        let py = ((pos.y - rect.top()) * ppp) as f64;
+                        let c = self.viewport.pixel_to_complex(px, py);
+                        self.cursor_complex = Some(c);
+                        if self.params.kind == FractalKind::Mandelbrot
+                            && self.julia_preview_enabled
+                            && !self.julia_locked
+                        {
+                            self.julia_preview_c = c;
+                            self.julia_preview_dirty = true;
+                        }
+                    }
+                }
+
+                // Trigger render if needed
+                if self.dirty {
+                    if self.backend.is_gpu() {
+                        if let Some(mut gpu) = self.gpu.take() {
+                            let req = self.current_request();
+                            let stats = gpu.render(&req, self.backend.gpu_precision());
+                            self.history.push(stats.timings);
+                            self.last_stats = stats;
+                            self.gpu = Some(gpu);
+                            self.dirty = false;
+                        }
+                    } else {
+                        self.submit_cpu_job();
+                    }
+                }
+
+                // Display texture
+                let tex_id = if self.backend.is_gpu() {
+                    self.gpu.as_ref().map(|g| g.egui_tex_id)
+                } else {
+                    self.cpu_tex.as_ref().map(|t| t.id())
+                };
+                if let Some(id) = tex_id {
+                    ui.painter().image(
+                        id,
+                        rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+
+                // Overlay telemetry HUD
+                if self.show_hud {
+                    let hud_pos = rect.left_top() + Vec2::new(12.0, 12.0);
+                    let cursor_str = self
+                        .cursor_complex
+                        .map(|c| format!("c = {:.8} {:+.8}i", c.re, c.im))
+                        .unwrap_or_default();
+                    let lines = [
+                        format!(
+                            "{} · {} [{}]",
+                            self.params.kind.display_name(),
+                            self.last_stats.backend_name,
+                            self.last_stats.precision_label
+                        ),
+                        format!(
+                            "{:.2} ms ({:.1} FPS) · {:.1} MP/s · iter {}",
+                            self.last_stats.timings.total_ms,
+                            self.last_stats.fps(),
+                            self.last_stats.megapixels_per_sec(),
+                            self.last_stats.effective_max_iter
+                        ),
+                        format!(
+                            "zoom {:.2e}x · scale {:.2e}",
+                            self.viewport.zoom_factor(),
+                            self.viewport.scale
+                        ),
+                        cursor_str,
+                    ];
+                    let text = lines
+                        .iter()
+                        .filter(|l| !l.is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let galley = ui.painter().layout_no_wrap(
+                        text,
+                        egui::FontId::monospace(11.5),
+                        Color32::from_gray(240),
+                    );
+                    let pad = Vec2::new(10.0, 7.0);
+                    let bg = Rect::from_min_size(hud_pos, galley.size() + pad * 2.0);
+                    ui.painter().rect_filled(
+                        bg,
+                        CornerRadius::same(6),
+                        Color32::from_rgba_unmultiplied(10, 14, 22, 190),
+                    );
+                    ui.painter().rect_stroke(
+                        bg,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 150, 200, 70)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().galley(hud_pos + pad, galley, Color32::WHITE);
+                }
+            });
+    }
+}
