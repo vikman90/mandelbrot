@@ -1,0 +1,40 @@
+[workspace]
+members = [
+    "crates/mandelbrot-core",
+    "crates/mandelbrot-gpu",
+    "crates/mandelbrot-cli",
+    "crates/mandelbrot-gui",
+]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT OR Apache-2.0"
+authors = ["Victor Manuel Fernandez Castro"]
+repository = "https://github.com/vikman90/mandelbrot"
+
+[workspace.dependencies]
+rayon = "1.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "24"
+pollster = "0.4"
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
+egui = "0.31"
+clap = { version = "4", features = ["derive"] }
+rfd = "0.15"
+criterion = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
