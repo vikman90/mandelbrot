@@ -234,7 +234,7 @@ fn eval_f32(px: f32, py: f32) -> f32 {
     var old_zi = zi;
     var period = 0u;
     var next_period = 16u;
-    let check_period = u.max_iter >= 64u && u.fractal_kind != 2u;
+    let check_period = (u.opt_flags & 2u) != 0u && u.max_iter >= 64u && u.fractal_kind != 2u;
     let tol = 1e-6;
 
     for (var iter = 0u; iter < u.max_iter; iter = iter + 1u) {
@@ -302,11 +302,16 @@ fn eval_df64(px: f32, py: f32) -> f32 {
     var zi2 = df_sqr_presplit(zi, szi);
 
     // Brent's power-of-2 cycle detection for deep interior points.
+    // Disabled for Burning Ship (non-holomorphic) and scales finer than 1e-11
+    // where a fixed df64 tolerance can falsely classify near-escaping orbits.
     var old_zr = zr;
     var old_zi = zi;
     var period = 0u;
     var next_period = 16u;
-    let check_period = u.max_iter >= 64u;
+    let check_period = (u.opt_flags & 2u) != 0u
+        && u.max_iter >= 64u
+        && u.fractal_kind != 2u
+        && abs(u.scale_hi) >= 1e-11;
     let tol = 1e-12;
 
     for (var iter = 0u; iter < u.max_iter; iter = iter + 1u) {

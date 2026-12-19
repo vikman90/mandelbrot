@@ -3,6 +3,8 @@ use mandelbrot_core::{FractalKind, PaletteLut, RenderRequest};
 
 /// Bitmask flag enabling analytical cardioid/period-2 bulb interior skipping.
 pub const OPT_CARDIOID_CHECK: u32 = 1 << 0;
+/// Bitmask flag enabling Brent's power-of-2 cycle detection for interior orbits.
+pub const OPT_PERIODICITY_CHECK: u32 = 1 << 1;
 
 /// Splits an `f64` value into a double-float pair `(hi, lo)` such that `hi + lo ≈ x`
 /// with ~48 bits of mantissa precision.
@@ -44,7 +46,7 @@ pub struct FractalUniforms {
     pub use_df64: u32,
     /// Runtime `0u` bitmask XORed via `bitcast` in `df_barrier` to prevent fast-math folding.
     pub zero_bits: u32,
-    /// Bitmask of optional optimizations (`OPT_CARDIOID_CHECK`, etc.).
+    /// Bitmask of optional optimizations (`OPT_CARDIOID_CHECK`, `OPT_PERIODICITY_CHECK`).
     pub opt_flags: u32,
 
     pub palette_density: f32,
@@ -73,6 +75,9 @@ impl FractalUniforms {
         let mut opt_flags = 0u32;
         if req.params.cardioid_check {
             opt_flags |= OPT_CARDIOID_CHECK;
+        }
+        if req.params.periodicity_check {
+            opt_flags |= OPT_PERIODICITY_CHECK;
         }
 
         Self {

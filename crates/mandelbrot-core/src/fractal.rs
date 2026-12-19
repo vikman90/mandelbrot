@@ -90,6 +90,9 @@ pub struct FractalParams {
     /// Analytically skip Mandelbrot main cardioid and period-2 bulb interiors.
     #[serde(default = "default_true")]
     pub cardioid_check: bool,
+    /// Detect attracting periodic orbits via Brent's cycle detection.
+    #[serde(default = "default_true")]
+    pub periodicity_check: bool,
     /// Use Mariani-Silver recursive boundary tracing on CPU engines to fill
     /// uniform interior (black) regions without evaluating every pixel.
     #[serde(default = "default_true")]
@@ -107,6 +110,7 @@ impl Default for FractalParams {
             adaptive_iterations: true,
             smooth_coloring: true,
             cardioid_check: true,
+            periodicity_check: true,
             mariani_silver: true,
             escape_radius: 16.0,
         }

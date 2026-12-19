@@ -320,6 +320,7 @@ impl FractalEngine for PerturbationEngine {
         let julia_c_re_f64 = req.params.julia_c.re;
         let julia_c_im_f64 = req.params.julia_c.im;
         let cardioid_check = req.params.cardioid_check;
+        let allow_period_check = req.params.periodicity_check && scale >= 1e-12;
         let vp_cx = vp.center_x;
         let vp_cy = vp.center_y;
 
@@ -360,7 +361,7 @@ impl FractalEngine for PerturbationEngine {
                     effective_max_iter,
                     escape_sq,
                     smooth,
-                    scale >= 1e-12,
+                    allow_period_check,
                     rc,
                 )
             })
@@ -388,7 +389,7 @@ impl FractalEngine for PerturbationEngine {
                             effective_max_iter,
                             escape_sq,
                             smooth,
-                            scale >= 1e-12,
+                            allow_period_check,
                             &mut rc,
                         );
                     }

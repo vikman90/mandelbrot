@@ -60,6 +60,8 @@ enum Commands {
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         cardioid_check: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        periodicity_check: bool,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         mariani_silver: bool,
         #[arg(long)]
         palette: Option<PaletteId>,
@@ -84,6 +86,8 @@ enum Commands {
         max_iter: u32,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         cardioid_check: bool,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        periodicity_check: bool,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         mariani_silver: bool,
         #[arg(long, default_value_t = 1)]
@@ -130,6 +134,7 @@ fn build_request_from_args(
     max_iter: Option<u32>,
     adaptive: bool,
     cardioid_check: bool,
+    periodicity_check: bool,
     mariani_silver: bool,
     palette: Option<PaletteId>,
     palette_offset: f32,
@@ -199,6 +204,7 @@ fn build_request_from_args(
     }
     req.params.adaptive_iterations = adaptive;
     req.params.cardioid_check = cardioid_check;
+    req.params.periodicity_check = periodicity_check;
     req.params.mariani_silver = mariani_silver;
     if let Some(p) = palette {
         req.palette = p;
@@ -248,6 +254,7 @@ fn run(cli: Cli) -> Result<(), String> {
             max_iter,
             adaptive,
             cardioid_check,
+            periodicity_check,
             mariani_silver,
             palette,
             palette_offset,
@@ -268,6 +275,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 max_iter,
                 adaptive,
                 cardioid_check,
+                periodicity_check,
                 mariani_silver,
                 palette,
                 palette_offset,
@@ -331,6 +339,7 @@ fn run(cli: Cli) -> Result<(), String> {
             bookmark,
             max_iter,
             cardioid_check,
+            periodicity_check,
             mariani_silver,
             warmup,
             runs,
@@ -347,6 +356,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     max_iterations: max_iter,
                     adaptive_iterations: false,
                     cardioid_check,
+                    periodicity_check,
                     mariani_silver,
                     ..bm.to_params()
                 },

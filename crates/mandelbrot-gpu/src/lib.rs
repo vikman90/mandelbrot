@@ -880,6 +880,7 @@ mod tests {
                 adaptive_iterations: false,
                 smooth_coloring: true,
                 cardioid_check: true,
+                periodicity_check: true,
                 mariani_silver: true,
                 escape_radius: 16.0,
             },

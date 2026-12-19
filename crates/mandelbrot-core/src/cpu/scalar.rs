@@ -20,6 +20,7 @@ pub(crate) fn eval_pixel_scalar(
     escape_sq: f64,
     smooth: bool,
     cardioid_check: bool,
+    periodicity_check: bool,
     counters: &mut RowCounters,
 ) -> f32 {
     let (mut zr, mut zi, c_re, c_im) = match kind {
@@ -43,7 +44,7 @@ pub(crate) fn eval_pixel_scalar(
     let mut old_zi = zi;
     let mut period = 0u32;
     let mut next_period = 16u32;
-    let check_period = max_iter >= 64;
+    let check_period = periodicity_check && max_iter >= 64;
     let tol = 1e-14;
 
     let mut iter = 0u32;
@@ -109,6 +110,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
     let julia_ci = req.params.julia_c.im;
     let smooth = req.params.smooth_coloring;
     let cardioid_check = req.params.cardioid_check;
+    let periodicity_check = req.params.periodicity_check;
     let half_w = vp.width as f64 * 0.5;
     let half_h = vp.height as f64 * 0.5;
     let scale = vp.scale;
@@ -132,6 +134,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                 escape_sq,
                 smooth,
                 cardioid_check,
+                periodicity_check,
                 rc,
             )
         })
@@ -155,6 +158,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                             escape_sq,
                             smooth,
                             cardioid_check,
+                            periodicity_check,
                             &mut rc,
                         );
                     }
@@ -177,6 +181,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                         escape_sq,
                         smooth,
                         cardioid_check,
+                        periodicity_check,
                         &mut rc,
                     );
                 }

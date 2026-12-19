@@ -53,6 +53,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
     let julia_ci = req.params.julia_c.im;
     let smooth = req.params.smooth_coloring;
     let cardioid_check = req.params.cardioid_check;
+    let periodicity_check = req.params.periodicity_check;
     let half_w = vp.width as f64 * 0.5;
     let half_h = vp.height as f64 * 0.5;
     let scale = vp.scale;
@@ -80,6 +81,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                     escape_sq,
                     smooth,
                     cardioid_check,
+                    periodicity_check,
                     rc,
                 )
             },
@@ -101,6 +103,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                         escape_sq,
                         smooth,
                         cardioid_check,
+                        periodicity_check,
                     )
                 };
                 *rc = rc.merge(span_counters);
@@ -129,6 +132,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                         escape_sq,
                         smooth,
                         cardioid_check,
+                        periodicity_check,
                     )
                 }
             })
@@ -195,6 +199,7 @@ unsafe fn eval_row_avx2(
     escape_sq: f64,
     smooth: bool,
     cardioid_check: bool,
+    periodicity_check: bool,
 ) -> RowCounters {
     use std::arch::x86_64::*;
 
@@ -287,7 +292,7 @@ unsafe fn eval_row_avx2(
         let mut old_zi = zi;
         let mut period = 0u32;
         let mut next_period = 16u32;
-        let check_period = max_iter >= 64;
+        let check_period = periodicity_check && max_iter >= 64;
         let v_tol = _mm256_set1_pd(1e-13);
         let mut periodic = v_zero;
 
@@ -402,6 +407,7 @@ unsafe fn eval_row_avx2(
             escape_sq,
             smooth,
             cardioid_check,
+            periodicity_check,
             &mut counters,
         );
     }
