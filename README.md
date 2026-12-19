@@ -42,7 +42,8 @@ A fast, cross-platform fractal explorer and multi-backend compute benchmark writ
   - 120-frame latency chart with `min / avg / p95 / max` readouts and a 60 FPS (16.7 ms) reference line.
   - **"Benchmark Current View"** button comparing all available CPU/GPU backends on the exact viewport you are exploring, with CSV and JSON export.
 - **Visual Quality & UX**:
-  - Smooth normalized coloring, adaptive iteration scaling, analytical cardioid/period-2 bulb skip, and Brent's power-of-2 periodicity detection.
+  - Smooth normalized coloring, adaptive iteration scaling, analytical cardioid/period-2 bulb skip, Brent's power-of-2 periodicity detection, and **Mariani-Silver** recursive boundary tracing (CPU backends, including `PerturbationEngine`).
+  - Optional toggles in both the GUI Controls panel and CLI (`--cardioid-check`, `--periodicity-check`, `--mariani-silver`) to benchmark or inspect each interior optimization, plus live early-exit percentages (`cardioid`, `cycle`, `border`).
   - 6 built-in palettes (`Ultra Fractal`, `Inferno`, `Viridis`, `Turbo`, `Electric`, `Monochrome`) and live zero-recompute palette cycling.
   - Curated bookmarks across all 3 fractals, persistent preferences, high-resolution export presets up to **4K UHD (3840×2160)**, and **English / Español / Italiano** localization.
 - **Zero Qt Dependency**: Native single-binary desktop GUI built with `egui`/`eframe` + zero-copy `wgpu` textures, plus a headless CLI renderer/benchmarker.
@@ -96,7 +97,7 @@ Measured with `mandelbrot-cli benchmark --width 1920 --height 1080 --max-iter 51
 | GPU wgpu f32 (Vulkan) | f32 | 17.35 | 14.88 | 0.00 | 119.5 | — | 42.6x |
 | GPU wgpu df64 (Vulkan) | df64 (emulated) | 133.08 | 130.10 | 0.00 | 15.6 | — | 5.6x |
 
-> **Note**: Headless CLI timings for GPU include full 1080p staging-buffer readback to CPU RAM (`Total`). Inside `mandelbrot-gui`, rendering is **zero-copy** into a registered GPU texture, GPU completion time is measured asynchronously via `on_submitted_work_done`, and the default **Smart Auto** backend automatically switches from `GPU wgpu f32` to `CPU AVX2+FMA (f64)` on integrated GPUs (or `GPU wgpu df64` on discrete GPUs) at medium deep zoom (`scale < 4e-7`), and seamlessly into `CPU Perturbation (FBig + f64 δ)` below `scale = 1e-13` all the way down to `1e-140`, paired with progressive interactive resolution and a logarithmic iteration slider (`64..=32,768`).
+> **Note**: Headless CLI timings for GPU include full 1080p staging-buffer readback to CPU RAM (`Total`). Inside `mandelbrot-gui`, rendering is **zero-copy** into a registered GPU texture, GPU completion time is measured asynchronously via `on_submitted_work_done`, and the default **Smart Auto** backend prefers **`GPU wgpu df64 (Metal)`** on macOS across the entire non-deep range (`scale >= 1e-13`), uses `GPU wgpu f32` for normal zoom on other platforms (switching to `CPU AVX2+FMA (f64)` on integrated GPUs or `GPU wgpu df64` on discrete GPUs below `scale = 4e-7`), and seamlessly switches into `CPU Perturbation (FBig + f64 δ)` below `scale = 1e-13` all the way down to `1e-140`, paired with progressive interactive resolution and a logarithmic iteration slider (`64..=32,768`).
 
 ---
 
@@ -148,6 +149,15 @@ Force a specific graphics API (useful for benchmarking or older GPUs like Intel 
   --backend cpu-perturbation \
   --output deep-zoom-perturbation.png
 
+# Render with interior optimizations toggled explicitly
+./target/release/mandelbrot-cli render \
+  --bookmark mandelbrot-overview \
+  --cardioid-check true \
+  --periodicity-check true \
+  --mariani-silver true \
+  --backend cpu-rayon \
+  --output mandelbrot-opt.png
+
 # Benchmark all CPU & GPU backends and export CSV/JSON
 ./target/release/mandelbrot-cli benchmark \
   --width 1920 --height 1080 \
@@ -190,9 +200,11 @@ cargo bench -p mandelbrot-core
 ```
 
 The test suite verifies:
-- Analytical Mandelbrot/Julia points, cardioid & period-2 bulb bounds, and zoom anchor invariance.
+- Analytical Mandelbrot/Julia points, cardioid & period-2 bulb bounds (including conservative deep-zoom margin checks), and zoom anchor invariance.
 - Exact low-horizon (`max_iter = 40`) agreement between CPU Scalar and AVX2+FMA across all 3 fractals, plus bit-identical Rayon output.
-- WGSL uniform struct alignment and **real GPU equivalence** against CPU `f64`—including deep zoom (`scale = 7.5e-9`) where `df64` achieves **0.16 mean RGB diff (100.0% close pixels)** vs `f32` (**32.75 mean RGB diff, 12.9% close pixels**).
+- Deterministic **Mariani-Silver** boundary tracing equivalence across Scalar, Rayon, and `PerturbationEngine`, plus toggle tests for cardioid skipping and Brent cycle detection.
+- `Smart Auto` backend routing tests verifying `GPU wgpu df64 (Metal)` preference on macOS prior to `CPU Perturbation` and tiered routing on non-Metal adapters.
+- WGSL uniform struct alignment (`opt_flags` bitmask) and **real GPU equivalence** against CPU `f64`—including deep zoom (`scale = 7.5e-9`) where `df64` achieves **0.16 mean RGB diff (100.0% close pixels)** vs `f32` (**32.75 mean RGB diff, 12.9% close pixels**), and `df64` cardioid cusp boundary precision (**0.00 mean RGB diff** on Apple M3 Pro Metal).
 - Arbitrary-precision `Viewport` zoom anchor invariance at `1e-40`, exact agreement of `PerturbationEngine` against direct `FBig` ground truth at `1e-30` (0/384 mismatches), and zero false-positive periodicity skips at `deep-seahorse-e25`.
 
 ---

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Optional **Mariani-Silver** recursive boundary tracing (`cpu/mariani_silver.rs`) for all CPU engines (`Scalar`, `Rayon`, `AVX2+FMA` with vectorized horizontal spans, and `PerturbationEngine`), with `mariani_silver_skipped` telemetry (`border` percentage in Performance Analyzer and `mariani=` in CLI output).
+- Toggleable controls (GUI checkboxes persisted in settings + EN/ES/IT translations, and CLI flags `--cardioid-check`, `--periodicity-check`, `--mariani-silver` on `render` and `benchmark`) backed by `FractalParams` and GPU `FractalUniforms::opt_flags`.
+- Conservative `in_cardioid_or_period2_bulb_safe` check inside `PerturbationEngine` (with `1e-11` margin below `scale = 1e-12`).
+- Unit and Metal GPU equivalence tests covering `Smart Auto` routing, Mariani-Silver across all fractals and `PerturbationEngine`, cardioid cusp precision in `df64`, and `opt_flags` toggles.
+
+### Changed
+- `Smart Auto` in `mandelbrot-gui` now prefers **`GPU wgpu df64 (Metal)`** on macOS across the full non-deep range (`scale >= 1e-13`) before falling back to `CPU Perturbation`, instead of switching to CPU fallback on Apple Silicon (`IntegratedGpu`).
+
+### Fixed
+- Upgraded the `df64` WGSL cardioid and period-2 bulb test from `f32` (`cr.x, ci.x`) to full `df64` arithmetic (`in_cardioid_or_bulb_df64` with fast bounding-box reject).
+- Guarded Brent cycle detection in `eval_df64` WGSL to disable it for non-holomorphic `Burning Ship` and deep scales finer than `1e-11`.
+
 ## [2.0.0] - 2026-12-18
 
 ### Added
