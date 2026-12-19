@@ -52,6 +52,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
     let julia_cr = req.params.julia_c.re;
     let julia_ci = req.params.julia_c.im;
     let smooth = req.params.smooth_coloring;
+    let cardioid_check = req.params.cardioid_check;
     let half_w = vp.width as f64 * 0.5;
     let half_h = vp.height as f64 * 0.5;
     let scale = vp.scale;
@@ -78,6 +79,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                     effective_max_iter,
                     escape_sq,
                     smooth,
+                    cardioid_check,
                     rc,
                 )
             },
@@ -98,6 +100,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                         effective_max_iter,
                         escape_sq,
                         smooth,
+                        cardioid_check,
                     )
                 };
                 *rc = rc.merge(span_counters);
@@ -125,6 +128,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                         effective_max_iter,
                         escape_sq,
                         smooth,
+                        cardioid_check,
                     )
                 }
             })
@@ -190,6 +194,7 @@ unsafe fn eval_row_avx2(
     max_iter: u32,
     escape_sq: f64,
     smooth: bool,
+    cardioid_check: bool,
 ) -> RowCounters {
     use std::arch::x86_64::*;
 
@@ -219,30 +224,42 @@ unsafe fn eval_row_avx2(
 
         let (mut zr, mut zi, c_re, c_im, mut active) = match kind {
             FractalKind::Mandelbrot => {
-                let ci2 = _mm256_mul_pd(v_ci, v_ci);
-                let xp1 = _mm256_add_pd(v_cr, v_one);
-                let in_bulb = _mm256_cmp_pd(_mm256_fmadd_pd(xp1, xp1, ci2), v_bulb_r2, _CMP_LT_OQ);
-                let xm = _mm256_sub_pd(v_cr, v_quarter);
-                let q = _mm256_fmadd_pd(xm, xm, ci2);
-                let in_cardioid = _mm256_cmp_pd(
-                    _mm256_mul_pd(q, _mm256_add_pd(q, xm)),
-                    _mm256_mul_pd(v_quarter, ci2),
-                    _CMP_LT_OQ,
-                );
-                let inside = _mm256_or_pd(in_bulb, in_cardioid);
-                let inside_mask = _mm256_movemask_pd(inside);
-                let skipped = inside_mask.count_ones() as u64;
-                if skipped > 0 {
-                    counters.cardioid_skipped += skipped;
-                    counters.interior_pixels += skipped;
+                if cardioid_check {
+                    let ci2 = _mm256_mul_pd(v_ci, v_ci);
+                    let xp1 = _mm256_add_pd(v_cr, v_one);
+                    let in_bulb =
+                        _mm256_cmp_pd(_mm256_fmadd_pd(xp1, xp1, ci2), v_bulb_r2, _CMP_LT_OQ);
+                    let xm = _mm256_sub_pd(v_cr, v_quarter);
+                    let q = _mm256_fmadd_pd(xm, xm, ci2);
+                    let in_cardioid = _mm256_cmp_pd(
+                        _mm256_mul_pd(q, _mm256_add_pd(q, xm)),
+                        _mm256_mul_pd(v_quarter, ci2),
+                        _CMP_LT_OQ,
+                    );
+                    let inside = _mm256_or_pd(in_bulb, in_cardioid);
+                    let inside_mask = _mm256_movemask_pd(inside);
+                    let skipped = inside_mask.count_ones() as u64;
+                    if skipped > 0 {
+                        counters.cardioid_skipped += skipped;
+                        counters.interior_pixels += skipped;
+                    }
+                    if inside_mask == 0xF {
+                        row[x..x + 4].fill(-1.0);
+                        x += 4;
+                        continue;
+                    }
+                    let active =
+                        _mm256_andnot_pd(inside, _mm256_cmp_pd(v_zero, v_zero, _CMP_EQ_OQ));
+                    (v_zero, v_zero, v_cr, v_ci, active)
+                } else {
+                    (
+                        v_zero,
+                        v_zero,
+                        v_cr,
+                        v_ci,
+                        _mm256_cmp_pd(v_zero, v_zero, _CMP_EQ_OQ),
+                    )
                 }
-                if inside_mask == 0xF {
-                    row[x..x + 4].fill(-1.0);
-                    x += 4;
-                    continue;
-                }
-                let active = _mm256_andnot_pd(inside, _mm256_cmp_pd(v_zero, v_zero, _CMP_EQ_OQ));
-                (v_zero, v_zero, v_cr, v_ci, active)
             }
             FractalKind::Julia => (
                 v_cr,
@@ -351,7 +368,10 @@ unsafe fn eval_row_avx2(
         for lane in 0..4 {
             let escaped = (interior_mask & (1 << lane)) == 0;
             // Distinguish cardioid-skipped lanes (their `mag_arr[lane]` was 0.0 and `it_arr[lane]` == 0.0).
-            if kind == FractalKind::Mandelbrot && it_arr[lane] == 0.0 && mag_arr[lane] <= escape_sq
+            if cardioid_check
+                && kind == FractalKind::Mandelbrot
+                && it_arr[lane] == 0.0
+                && mag_arr[lane] <= escape_sq
             {
                 row[x + lane] = -1.0;
             } else if escaped {
@@ -381,6 +401,7 @@ unsafe fn eval_row_avx2(
             max_iter,
             escape_sq,
             smooth,
+            cardioid_check,
             &mut counters,
         );
     }

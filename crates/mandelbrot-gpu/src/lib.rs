@@ -879,6 +879,7 @@ mod tests {
                 max_iterations: 1024,
                 adaptive_iterations: false,
                 smooth_coloring: true,
+                cardioid_check: true,
                 mariani_silver: true,
                 escape_radius: 16.0,
             },

@@ -66,6 +66,7 @@ mod tests {
                 256,
                 esc_sq,
                 true,
+                true,
                 &mut counters
             ) < 0.0
         );
@@ -78,6 +79,7 @@ mod tests {
                 0.0,
                 256,
                 esc_sq,
+                true,
                 true,
                 &mut counters
             ) < 0.0
@@ -92,6 +94,7 @@ mod tests {
             256,
             esc_sq,
             false,
+            true,
             &mut counters,
         );
         assert_eq!(far, 1.0);
@@ -104,6 +107,7 @@ mod tests {
             0.0,
             512,
             esc_sq,
+            true,
             true,
             &mut counters,
         );
@@ -119,6 +123,7 @@ mod tests {
                 128,
                 esc_sq,
                 true,
+                true,
                 &mut counters
             ) < 0.0
         );
@@ -131,6 +136,7 @@ mod tests {
                 0.0,
                 128,
                 esc_sq,
+                true,
                 true,
                 &mut counters
             ) >= 0.0
@@ -194,6 +200,7 @@ mod tests {
                     max_iterations: 40,
                     adaptive_iterations: false,
                     smooth_coloring: true,
+                    cardioid_check: true,
                     mariani_silver: true,
                     escape_radius: 16.0,
                 },
@@ -262,6 +269,7 @@ mod tests {
                 max_iterations: 2000,
                 adaptive_iterations: false,
                 smooth_coloring: true,
+                cardioid_check: true,
                 mariani_silver: false,
                 escape_radius: 16.0,
             },
@@ -415,6 +423,7 @@ mod tests {
                 max_iterations: max_iter,
                 adaptive_iterations: false,
                 smooth_coloring: true,
+                cardioid_check: true,
                 mariani_silver: true,
                 escape_radius: 16.0,
             },

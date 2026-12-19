@@ -12,7 +12,9 @@ use std::time::Instant;
 use crate::cpu::scalar::colorize_buffer;
 use crate::cpu::{mariani_silver, RowCounters};
 use crate::engine::{FractalEngine, RenderOutput, RenderRequest};
-use crate::fractal::{smooth_escape_value, FractalKind};
+use crate::fractal::{
+    in_cardioid_or_period2_bulb, in_cardioid_or_period2_bulb_safe, smooth_escape_value, FractalKind,
+};
 use crate::metrics::{FrameTimings, RenderStats};
 
 /// Minimum allowed viewport pixel scale in deep-zoom mode (`f64` delta underflow guard:
@@ -317,9 +319,35 @@ impl FractalEngine for PerturbationEngine {
         let orbit_slice = ref_orbit.as_slice();
         let julia_c_re_f64 = req.params.julia_c.re;
         let julia_c_im_f64 = req.params.julia_c.im;
+        let cardioid_check = req.params.cardioid_check;
+        let vp_cx = vp.center_x;
+        let vp_cy = vp.center_y;
+
+        let try_cardioid = |x: usize, y: usize, rc: &mut RowCounters| -> bool {
+            if !cardioid_check || kind != FractalKind::Mandelbrot {
+                return false;
+            }
+            let cr_f64 = vp_cx + (x as f64 - half_w) * scale;
+            let ci_f64 = vp_cy + (y as f64 - half_h) * scale;
+            let hit = if scale >= 1e-12 {
+                in_cardioid_or_period2_bulb(cr_f64, ci_f64)
+            } else {
+                in_cardioid_or_period2_bulb_safe(cr_f64, ci_f64, 1e-11)
+            };
+            if hit {
+                rc.interior_pixels += 1;
+                rc.cardioid_skipped += 1;
+                true
+            } else {
+                false
+            }
+        };
 
         let (smooth_iters, counters) = if req.params.mariani_silver {
             mariani_silver::render_mariani_silver(width, height, true, |x, y, rc| {
+                if try_cardioid(x, y, rc) {
+                    return -1.0;
+                }
                 let dcr = (x as f64 - ref_px_x) * scale;
                 let dci = (y as f64 - ref_px_y) * scale;
                 eval_pixel_perturbation(
@@ -345,6 +373,10 @@ impl FractalEngine for PerturbationEngine {
                     let dci = (y as f64 - ref_px_y) * scale;
                     let mut rc = RowCounters::default();
                     for (x, out) in row.iter_mut().enumerate() {
+                        if try_cardioid(x, y, &mut rc) {
+                            *out = -1.0;
+                            continue;
+                        }
                         let dcr = (x as f64 - ref_px_x) * scale;
                         *out = eval_pixel_perturbation(
                             orbit_slice,

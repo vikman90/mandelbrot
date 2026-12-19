@@ -87,6 +87,9 @@ pub struct FractalParams {
     pub adaptive_iterations: bool,
     /// Emit continuous normalized escape counts instead of integer bands.
     pub smooth_coloring: bool,
+    /// Analytically skip Mandelbrot main cardioid and period-2 bulb interiors.
+    #[serde(default = "default_true")]
+    pub cardioid_check: bool,
     /// Use Mariani-Silver recursive boundary tracing on CPU engines to fill
     /// uniform interior (black) regions without evaluating every pixel.
     #[serde(default = "default_true")]
@@ -103,6 +106,7 @@ impl Default for FractalParams {
             max_iterations: 512,
             adaptive_iterations: true,
             smooth_coloring: true,
+            cardioid_check: true,
             mariani_silver: true,
             escape_radius: 16.0,
         }
@@ -157,6 +161,21 @@ pub fn in_cardioid_or_period2_bulb(cr: f64, ci: f64) -> bool {
     let xm = cr - 0.25;
     let q = xm * xm + ci2;
     q * (q + xm) < 0.25 * ci2
+}
+
+/// Conservative variant of [`in_cardioid_or_period2_bulb`] that shrinks the
+/// accepted region by `margin` to prevent false positives when using `f64`
+/// coordinates at deep-zoom scales.
+#[inline(always)]
+pub fn in_cardioid_or_period2_bulb_safe(cr: f64, ci: f64, margin: f64) -> bool {
+    let ci2 = ci * ci;
+    let xp1 = cr + 1.0;
+    if xp1 * xp1 + ci2 + margin < 0.0625 {
+        return true;
+    }
+    let xm = cr - 0.25;
+    let q = xm * xm + ci2;
+    q * (q + xm) + margin < 0.25 * ci2
 }
 
 /// Computes the normalized smooth escape count from `(iter, zr2 + zi2)`.

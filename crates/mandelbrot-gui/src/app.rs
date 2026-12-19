@@ -146,6 +146,8 @@ struct PersistedSettings {
     adaptive_iterations: bool,
     smooth_coloring: bool,
     #[serde(default = "default_true")]
+    cardioid_check: bool,
+    #[serde(default = "default_true")]
     mariani_silver: bool,
     fast_preview: bool,
     show_hud: bool,
@@ -161,6 +163,7 @@ impl Default for PersistedSettings {
             palette: PaletteId::UltraFractal,
             adaptive_iterations: true,
             smooth_coloring: true,
+            cardioid_check: true,
             mariani_silver: true,
             fast_preview: true,
             show_hud: true,
@@ -577,6 +580,7 @@ impl MandelbrotApp {
             max_iterations: 512,
             adaptive_iterations: settings.adaptive_iterations,
             smooth_coloring: settings.smooth_coloring,
+            cardioid_check: settings.cardioid_check,
             mariani_silver: settings.mariani_silver,
             escape_radius: 16.0,
         };
@@ -892,6 +896,7 @@ impl MandelbrotApp {
                     max_iterations: 160,
                     adaptive_iterations: false,
                     smooth_coloring: self.params.smooth_coloring,
+                    cardioid_check: self.params.cardioid_check,
                     mariani_silver: self.params.mariani_silver,
                     escape_radius: 16.0,
                 },
@@ -1119,6 +1124,7 @@ impl eframe::App for MandelbrotApp {
             palette: self.palette,
             adaptive_iterations: self.params.adaptive_iterations,
             smooth_coloring: self.params.smooth_coloring,
+            cardioid_check: self.params.cardioid_check,
             mariani_silver: self.params.mariani_silver,
             fast_preview: self.fast_preview,
             show_hud: self.show_hud,
@@ -1316,6 +1322,13 @@ impl eframe::App for MandelbrotApp {
                             self.mark_dirty();
                         }
                         if ui
+                            .checkbox(&mut self.params.cardioid_check, s.cardioid_check)
+                            .on_hover_text(s.cardioid_check_hint)
+                            .changed()
+                        {
+                            self.mark_dirty();
+                        }
+                        if ui
                             .checkbox(&mut self.params.mariani_silver, s.mariani_silver)
                             .on_hover_text(s.mariani_silver_hint)
                             .changed()
@@ -1362,8 +1375,10 @@ impl eframe::App for MandelbrotApp {
                         for bm in BOOKMARKS {
                             let label = bm.name_for_lang(self.language.code());
                             if ui.selectable_label(false, label).clicked() {
+                                let keep_cardioid = self.params.cardioid_check;
                                 let keep_mariani = self.params.mariani_silver;
                                 self.params = bm.to_params();
+                                self.params.cardioid_check = keep_cardioid;
                                 self.params.mariani_silver = keep_mariani;
                                 self.viewport =
                                     bm.to_viewport(self.viewport.width, self.viewport.height);

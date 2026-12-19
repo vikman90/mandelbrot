@@ -22,7 +22,7 @@ struct Uniforms {
     smooth_coloring: u32,
     use_df64: u32,
     zero_bits: u32,
-    _pad1: u32,
+    opt_flags: u32,
 
     palette_density: f32,
     _pad_f0: f32,
@@ -155,6 +155,10 @@ fn df_abs(a: vec2<f32>) -> vec2<f32> {
     return select(a, vec2<f32>(-a.x, -a.y), a.x < 0.0 || (a.x == 0.0 && a.y < 0.0));
 }
 
+fn df_lt(a: vec2<f32>, b: vec2<f32>) -> bool {
+    return a.x < b.x || (a.x == b.x && a.y < b.y);
+}
+
 fn in_cardioid_or_bulb(cr: f32, ci: f32) -> bool {
     let ci2 = ci * ci;
     let xp1 = cr + 1.0;
@@ -164,6 +168,29 @@ fn in_cardioid_or_bulb(cr: f32, ci: f32) -> bool {
     let xm = cr - 0.25;
     let q = xm * xm + ci2;
     return q * (q + xm) < 0.25 * ci2;
+}
+
+fn in_cardioid_or_bulb_df64(cr: vec2<f32>, ci: vec2<f32>) -> bool {
+    // Fast f32 bounding-box reject with safety margin outside both regions.
+    if (cr.x < -1.26 || cr.x > 0.39 || abs(ci.x) > 0.66) {
+        return false;
+    }
+    let sci = df_split(ci.x);
+    let ci2 = df_sqr_presplit(ci, sci);
+    // Period-2 bulb: (cr + 1)^2 + ci^2 < 1/16
+    let xp1 = df_add(cr, vec2<f32>(1.0, 0.0));
+    let sxp1 = df_split(xp1.x);
+    let bulb_lhs = df_add(df_sqr_presplit(xp1, sxp1), ci2);
+    if (df_lt(bulb_lhs, vec2<f32>(0.0625, 0.0))) {
+        return true;
+    }
+    // Main cardioid: q * (q + (cr - 1/4)) < 1/4 * ci^2
+    let xm = df_sub(cr, vec2<f32>(0.25, 0.0));
+    let sxm = df_split(xm.x);
+    let q = df_add(df_sqr_presplit(xm, sxm), ci2);
+    let lhs = df_mul(q, df_add(q, xm));
+    let rhs = vec2<f32>(ci2.x * 0.25, ci2.y * 0.25);
+    return df_lt(lhs, rhs);
 }
 
 fn smooth_value(iter: u32, mag_sq: f32) -> f32 {
@@ -188,7 +215,7 @@ fn eval_f32(px: f32, py: f32) -> f32 {
     var c_im = ci;
 
     if (u.fractal_kind == 0u) {
-        if (in_cardioid_or_bulb(cr, ci)) {
+        if ((u.opt_flags & 1u) != 0u && in_cardioid_or_bulb(cr, ci)) {
             return -1.0;
         }
     } else if (u.fractal_kind == 1u) {
@@ -259,7 +286,7 @@ fn eval_df64(px: f32, py: f32) -> f32 {
     var c_im = ci;
 
     if (u.fractal_kind == 0u) {
-        if (in_cardioid_or_bulb(cr.x, ci.x)) {
+        if ((u.opt_flags & 1u) != 0u && in_cardioid_or_bulb_df64(cr, ci)) {
             return -1.0;
         }
     } else if (u.fractal_kind == 1u) {

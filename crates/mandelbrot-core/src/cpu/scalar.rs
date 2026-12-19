@@ -19,11 +19,12 @@ pub(crate) fn eval_pixel_scalar(
     max_iter: u32,
     escape_sq: f64,
     smooth: bool,
+    cardioid_check: bool,
     counters: &mut RowCounters,
 ) -> f32 {
     let (mut zr, mut zi, c_re, c_im) = match kind {
         FractalKind::Mandelbrot => {
-            if in_cardioid_or_period2_bulb(cr, ci) {
+            if cardioid_check && in_cardioid_or_period2_bulb(cr, ci) {
                 counters.interior_pixels += 1;
                 counters.cardioid_skipped += 1;
                 return -1.0;
@@ -107,6 +108,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
     let julia_cr = req.params.julia_c.re;
     let julia_ci = req.params.julia_c.im;
     let smooth = req.params.smooth_coloring;
+    let cardioid_check = req.params.cardioid_check;
     let half_w = vp.width as f64 * 0.5;
     let half_h = vp.height as f64 * 0.5;
     let scale = vp.scale;
@@ -129,6 +131,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                 effective_max_iter,
                 escape_sq,
                 smooth,
+                cardioid_check,
                 rc,
             )
         })
@@ -151,6 +154,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                             effective_max_iter,
                             escape_sq,
                             smooth,
+                            cardioid_check,
                             &mut rc,
                         );
                     }
@@ -172,6 +176,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                         effective_max_iter,
                         escape_sq,
                         smooth,
+                        cardioid_check,
                         &mut rc,
                     );
                 }
