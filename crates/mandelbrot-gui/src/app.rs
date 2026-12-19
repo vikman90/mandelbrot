@@ -23,9 +23,10 @@ use crate::ui::perf_panel;
 /// Selectable compute backend inside the GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ActiveBackend {
-    /// Automatically chooses GPU `f32` for normal zoom, GPU `df64` (discrete) or
-    /// CPU AVX2+FMA `f64` (integrated) for medium deep zoom, and CPU Perturbation
-    /// (`FBig` + `f64 δ`) automatically below `scale = 1e-13`.
+    /// Automatically chooses GPU `df64` on macOS Metal across the full non-deep
+    /// range, GPU `f32` for normal zoom on other platforms (GPU `df64` on discrete
+    /// GPUs or CPU AVX2+FMA `f64` on integrated GPUs for medium deep zoom), and
+    /// CPU Perturbation (`FBig` + `f64 δ`) automatically below `scale = 1e-13`.
     #[default]
     SmartAuto,
     CpuScalar,
@@ -51,7 +52,7 @@ impl ActiveBackend {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            ActiveBackend::SmartAuto => "Smart Auto (f32 / AVX2 / Deep)",
+            ActiveBackend::SmartAuto => "Smart Auto (GPU / CPU / Deep)",
             ActiveBackend::CpuScalar => "CPU Scalar 1T (f64)",
             ActiveBackend::CpuRayon => "CPU Rayon (f64)",
             ActiveBackend::CpuAvx2 => "CPU AVX2+FMA (f64)",
@@ -162,10 +163,81 @@ impl Default for PersistedSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CpuEngineChoice {
     Standard(CpuBackendKind),
     Perturbation,
+}
+
+fn resolve_backend_choice(
+    backend: ActiveBackend,
+    needs_deep: bool,
+    scale: f64,
+    gpu_info: Option<&GpuAdapterInfo>,
+) -> (bool, GpuPrecisionMode, CpuEngineChoice) {
+    match backend {
+        ActiveBackend::SmartAuto => {
+            if needs_deep {
+                return (false, GpuPrecisionMode::Auto, CpuEngineChoice::Perturbation);
+            }
+            if let Some(info) = gpu_info {
+                if info.backend == "Metal" {
+                    (
+                        true,
+                        GpuPrecisionMode::Df64,
+                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                    )
+                } else if scale >= 4e-7 {
+                    (
+                        true,
+                        GpuPrecisionMode::F32,
+                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                    )
+                } else if info.device_type == "DiscreteGpu" {
+                    (
+                        true,
+                        GpuPrecisionMode::Df64,
+                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                    )
+                } else {
+                    (
+                        false,
+                        GpuPrecisionMode::Auto,
+                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                    )
+                }
+            } else {
+                (
+                    false,
+                    GpuPrecisionMode::Auto,
+                    CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                )
+            }
+        }
+        ActiveBackend::CpuPerturbation => {
+            (false, GpuPrecisionMode::Auto, CpuEngineChoice::Perturbation)
+        }
+        ActiveBackend::GpuAuto | ActiveBackend::GpuF32 | ActiveBackend::GpuDf64 => {
+            if gpu_info.is_some() {
+                (
+                    true,
+                    backend.gpu_precision(),
+                    CpuEngineChoice::Standard(backend.cpu_kind()),
+                )
+            } else {
+                (
+                    false,
+                    GpuPrecisionMode::Auto,
+                    CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
+                )
+            }
+        }
+        ActiveBackend::CpuScalar | ActiveBackend::CpuRayon | ActiveBackend::CpuAvx2 => (
+            false,
+            GpuPrecisionMode::Auto,
+            CpuEngineChoice::Standard(backend.cpu_kind()),
+        ),
+    }
 }
 
 struct CpuJob {
@@ -579,63 +651,12 @@ impl MandelbrotApp {
 
     /// Resolves `(use_gpu, gpu_precision, cpu_choice)` for the current viewport and backend setting.
     fn resolve_backend(&self) -> (bool, GpuPrecisionMode, CpuEngineChoice) {
-        match self.backend {
-            ActiveBackend::SmartAuto => {
-                if self.viewport.needs_deep_precision() {
-                    return (false, GpuPrecisionMode::Auto, CpuEngineChoice::Perturbation);
-                }
-                if let Some(gpu) = &self.gpu {
-                    if self.viewport.scale >= 4e-7 {
-                        (
-                            true,
-                            GpuPrecisionMode::F32,
-                            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
-                        )
-                    } else if gpu.info.device_type == "DiscreteGpu" {
-                        (
-                            true,
-                            GpuPrecisionMode::Df64,
-                            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
-                        )
-                    } else {
-                        (
-                            false,
-                            GpuPrecisionMode::Auto,
-                            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
-                        )
-                    }
-                } else {
-                    (
-                        false,
-                        GpuPrecisionMode::Auto,
-                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
-                    )
-                }
-            }
-            ActiveBackend::CpuPerturbation => {
-                (false, GpuPrecisionMode::Auto, CpuEngineChoice::Perturbation)
-            }
-            ActiveBackend::GpuAuto | ActiveBackend::GpuF32 | ActiveBackend::GpuDf64 => {
-                if self.gpu.is_some() {
-                    (
-                        true,
-                        self.backend.gpu_precision(),
-                        CpuEngineChoice::Standard(self.backend.cpu_kind()),
-                    )
-                } else {
-                    (
-                        false,
-                        GpuPrecisionMode::Auto,
-                        CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon),
-                    )
-                }
-            }
-            ActiveBackend::CpuScalar | ActiveBackend::CpuRayon | ActiveBackend::CpuAvx2 => (
-                false,
-                GpuPrecisionMode::Auto,
-                CpuEngineChoice::Standard(self.backend.cpu_kind()),
-            ),
-        }
+        resolve_backend_choice(
+            self.backend,
+            self.viewport.needs_deep_precision(),
+            self.viewport.scale,
+            self.gpu.as_ref().map(|g| &g.info),
+        )
     }
 
     /// Chooses interactive render resolution scale (`1.0`, `0.5`, or `0.35`).
