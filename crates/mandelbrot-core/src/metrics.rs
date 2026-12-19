@@ -27,6 +27,8 @@ pub struct RenderStats {
     pub interior_pixels: u64,
     pub cardioid_skipped: u64,
     pub periodicity_skipped: u64,
+    #[serde(default)]
+    pub mariani_silver_skipped: u64,
     pub timings: FrameTimings,
 }
 
@@ -68,6 +70,23 @@ impl RenderStats {
             return 0.0;
         }
         100.0 * self.periodicity_skipped as f64 / px as f64
+    }
+
+    #[inline]
+    pub fn mariani_silver_skip_pct(&self) -> f64 {
+        let px = self.pixels();
+        if px == 0 {
+            return 0.0;
+        }
+        100.0 * self.mariani_silver_skipped as f64 / px as f64
+    }
+
+    #[inline]
+    pub fn has_cpu_counters(&self) -> bool {
+        self.total_iterations > 0
+            || self.cardioid_skipped > 0
+            || self.periodicity_skipped > 0
+            || self.mariani_silver_skipped > 0
     }
 
     #[inline]

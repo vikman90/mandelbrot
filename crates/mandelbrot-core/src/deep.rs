@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::time::Instant;
 
 use crate::cpu::scalar::colorize_buffer;
-use crate::cpu::RowCounters;
+use crate::cpu::{mariani_silver, RowCounters};
 use crate::engine::{FractalEngine, RenderOutput, RenderRequest};
 use crate::fractal::{smooth_escape_value, FractalKind};
 use crate::metrics::{FrameTimings, RenderStats};
@@ -318,32 +318,53 @@ impl FractalEngine for PerturbationEngine {
         let julia_c_re_f64 = req.params.julia_c.re;
         let julia_c_im_f64 = req.params.julia_c.im;
 
-        let mut smooth_iters = vec![0.0f32; total_px];
-        let counters = smooth_iters
-            .par_chunks_mut(width)
-            .enumerate()
-            .map(|(y, row)| {
+        let (smooth_iters, counters) = if req.params.mariani_silver {
+            mariani_silver::render_mariani_silver(width, height, true, |x, y, rc| {
+                let dcr = (x as f64 - ref_px_x) * scale;
                 let dci = (y as f64 - ref_px_y) * scale;
-                let mut rc = RowCounters::default();
-                for (x, out) in row.iter_mut().enumerate() {
-                    let dcr = (x as f64 - ref_px_x) * scale;
-                    *out = eval_pixel_perturbation(
-                        orbit_slice,
-                        kind,
-                        dcr,
-                        dci,
-                        julia_c_re_f64,
-                        julia_c_im_f64,
-                        effective_max_iter,
-                        escape_sq,
-                        smooth,
-                        scale >= 1e-12,
-                        &mut rc,
-                    );
-                }
-                rc
+                eval_pixel_perturbation(
+                    orbit_slice,
+                    kind,
+                    dcr,
+                    dci,
+                    julia_c_re_f64,
+                    julia_c_im_f64,
+                    effective_max_iter,
+                    escape_sq,
+                    smooth,
+                    scale >= 1e-12,
+                    rc,
+                )
             })
-            .reduce(RowCounters::default, RowCounters::merge);
+        } else {
+            let mut buf = vec![0.0f32; total_px];
+            let rc = buf
+                .par_chunks_mut(width)
+                .enumerate()
+                .map(|(y, row)| {
+                    let dci = (y as f64 - ref_px_y) * scale;
+                    let mut rc = RowCounters::default();
+                    for (x, out) in row.iter_mut().enumerate() {
+                        let dcr = (x as f64 - ref_px_x) * scale;
+                        *out = eval_pixel_perturbation(
+                            orbit_slice,
+                            kind,
+                            dcr,
+                            dci,
+                            julia_c_re_f64,
+                            julia_c_im_f64,
+                            effective_max_iter,
+                            escape_sq,
+                            smooth,
+                            scale >= 1e-12,
+                            &mut rc,
+                        );
+                    }
+                    rc
+                })
+                .reduce(RowCounters::default, RowCounters::merge);
+            (buf, rc)
+        };
 
         let compute_ms = t_compute_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -370,6 +391,7 @@ impl FractalEngine for PerturbationEngine {
             interior_pixels: counters.interior_pixels,
             cardioid_skipped: counters.cardioid_skipped,
             periodicity_skipped: counters.periodicity_skipped,
+            mariani_silver_skipped: counters.mariani_silver_skipped,
             timings: FrameTimings {
                 compute_ms,
                 color_ms,

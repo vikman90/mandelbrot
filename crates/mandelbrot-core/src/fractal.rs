@@ -71,6 +71,10 @@ impl Complex64 {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Mathematical parameters controlling fractal evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FractalParams {
@@ -83,6 +87,10 @@ pub struct FractalParams {
     pub adaptive_iterations: bool,
     /// Emit continuous normalized escape counts instead of integer bands.
     pub smooth_coloring: bool,
+    /// Use Mariani-Silver recursive boundary tracing on CPU engines to fill
+    /// uniform interior (black) regions without evaluating every pixel.
+    #[serde(default = "default_true")]
+    pub mariani_silver: bool,
     /// Escape radius (not squared). Larger values improve smooth-coloring continuity.
     pub escape_radius: f64,
 }
@@ -95,6 +103,7 @@ impl Default for FractalParams {
             max_iterations: 512,
             adaptive_iterations: true,
             smooth_coloring: true,
+            mariani_silver: true,
             escape_radius: 16.0,
         }
     }

@@ -47,6 +47,7 @@ impl Bookmark {
             max_iterations: self.max_iterations,
             adaptive_iterations: true,
             smooth_coloring: true,
+            mariani_silver: true,
             escape_radius: 16.0,
         }
     }

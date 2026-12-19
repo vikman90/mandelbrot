@@ -133,6 +133,10 @@ impl ExportPreset {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Persisted user preferences saved across sessions via `eframe` storage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
@@ -141,6 +145,8 @@ struct PersistedSettings {
     palette: PaletteId,
     adaptive_iterations: bool,
     smooth_coloring: bool,
+    #[serde(default = "default_true")]
+    mariani_silver: bool,
     fast_preview: bool,
     show_hud: bool,
     show_perf_panel: bool,
@@ -155,6 +161,7 @@ impl Default for PersistedSettings {
             palette: PaletteId::UltraFractal,
             adaptive_iterations: true,
             smooth_coloring: true,
+            mariani_silver: true,
             fast_preview: true,
             show_hud: true,
             show_perf_panel: false,
@@ -570,6 +577,7 @@ impl MandelbrotApp {
             max_iterations: 512,
             adaptive_iterations: settings.adaptive_iterations,
             smooth_coloring: settings.smooth_coloring,
+            mariani_silver: settings.mariani_silver,
             escape_radius: 16.0,
         };
         let viewport = Viewport::default_for(params.kind, 1280, 720);
@@ -765,6 +773,7 @@ impl MandelbrotApp {
                 interior_pixels: 0,
                 cardioid_skipped: 0,
                 periodicity_skipped: 0,
+                mariani_silver_skipped: 0,
                 timings,
             };
             self.last_rendered_is_gpu = true;
@@ -883,6 +892,7 @@ impl MandelbrotApp {
                     max_iterations: 160,
                     adaptive_iterations: false,
                     smooth_coloring: self.params.smooth_coloring,
+                    mariani_silver: self.params.mariani_silver,
                     escape_radius: 16.0,
                 },
                 palette: self.palette,
@@ -1109,6 +1119,7 @@ impl eframe::App for MandelbrotApp {
             palette: self.palette,
             adaptive_iterations: self.params.adaptive_iterations,
             smooth_coloring: self.params.smooth_coloring,
+            mariani_silver: self.params.mariani_silver,
             fast_preview: self.fast_preview,
             show_hud: self.show_hud,
             show_perf_panel: self.show_perf_panel,
@@ -1304,6 +1315,13 @@ impl eframe::App for MandelbrotApp {
                             self.julia_preview_dirty = true;
                             self.mark_dirty();
                         }
+                        if ui
+                            .checkbox(&mut self.params.mariani_silver, s.mariani_silver)
+                            .on_hover_text(s.mariani_silver_hint)
+                            .changed()
+                        {
+                            self.mark_dirty();
+                        }
                         ui.checkbox(&mut self.fast_preview, s.fast_preview);
 
                         if self.params.kind == FractalKind::Mandelbrot {
@@ -1344,7 +1362,9 @@ impl eframe::App for MandelbrotApp {
                         for bm in BOOKMARKS {
                             let label = bm.name_for_lang(self.language.code());
                             if ui.selectable_label(false, label).clicked() {
+                                let keep_mariani = self.params.mariani_silver;
                                 self.params = bm.to_params();
+                                self.params.mariani_silver = keep_mariani;
                                 self.viewport =
                                     bm.to_viewport(self.viewport.width, self.viewport.height);
                                 self.palette = bm.palette;

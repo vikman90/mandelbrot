@@ -697,6 +697,7 @@ impl GpuHeadlessEngine {
             interior_pixels: 0,
             cardioid_skipped: 0,
             periodicity_skipped: 0,
+            mariani_silver_skipped: 0,
             timings: FrameTimings {
                 compute_ms,
                 color_ms: 0.0,
@@ -878,6 +879,7 @@ mod tests {
                 max_iterations: 1024,
                 adaptive_iterations: false,
                 smooth_coloring: true,
+                mariani_silver: true,
                 escape_radius: 16.0,
             },
             palette: rabbit.palette,

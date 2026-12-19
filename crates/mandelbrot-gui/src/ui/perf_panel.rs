@@ -126,12 +126,13 @@ pub fn show_perf_panel(
             ui.label(s.max_iterations);
             ui.monospace(format!("{}", stats.effective_max_iter));
             ui.end_row();
-            if stats.total_iterations > 0 {
+            if stats.has_cpu_counters() {
                 ui.label(s.early_exits);
                 ui.monospace(format!(
-                    "cardioid {:.1}% · cycle {:.1}%",
+                    "cardioid {:.1}% · cycle {:.1}% · border {:.1}%",
                     stats.cardioid_skip_pct(),
-                    stats.periodicity_skip_pct()
+                    stats.periodicity_skip_pct(),
+                    stats.mariani_silver_skip_pct()
                 ));
                 ui.end_row();
             }

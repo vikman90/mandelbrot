@@ -1,6 +1,7 @@
 use crate::engine::{RenderOutput, RenderRequest};
 #[cfg(target_arch = "x86_64")]
 use crate::{
+    cpu::mariani_silver,
     cpu::scalar::{colorize_buffer, eval_pixel_scalar},
     cpu::RowCounters,
     fractal::{smooth_escape_value, FractalKind},
@@ -60,19 +61,16 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
     let t_total_start = Instant::now();
     let t_compute_start = Instant::now();
 
-    let mut smooth_iters = vec![0.0f32; total_px];
-    let counters = smooth_iters
-        .par_chunks_mut(width)
-        .enumerate()
-        .map(|(y, row)| {
-            let ci = cy + (y as f64 - half_h) * scale;
-            // Safety: guarded by runtime `is_avx2_fma_available()` check above.
-            unsafe {
-                eval_row_avx2(
-                    row,
-                    cx,
-                    half_w,
-                    scale,
+    let (smooth_iters, counters) = if req.params.mariani_silver {
+        mariani_silver::render_mariani_silver_with_span(
+            width,
+            height,
+            true,
+            |x, y, rc| {
+                let cr = cx + (x as f64 - half_w) * scale;
+                let ci = cy + (y as f64 - half_h) * scale;
+                eval_pixel_scalar(
+                    cr,
                     ci,
                     kind,
                     julia_cr,
@@ -80,10 +78,59 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
                     effective_max_iter,
                     escape_sq,
                     smooth,
+                    rc,
                 )
-            }
-        })
-        .reduce(RowCounters::default, RowCounters::merge);
+            },
+            |x_start, y, dst, rc| {
+                let ci = cy + (y as f64 - half_h) * scale;
+                // Safety: guarded by runtime `is_avx2_fma_available()` check above.
+                let span_counters = unsafe {
+                    eval_row_avx2(
+                        dst,
+                        x_start,
+                        cx,
+                        half_w,
+                        scale,
+                        ci,
+                        kind,
+                        julia_cr,
+                        julia_ci,
+                        effective_max_iter,
+                        escape_sq,
+                        smooth,
+                    )
+                };
+                *rc = rc.merge(span_counters);
+            },
+        )
+    } else {
+        let mut buf = vec![0.0f32; total_px];
+        let rc = buf
+            .par_chunks_mut(width)
+            .enumerate()
+            .map(|(y, row)| {
+                let ci = cy + (y as f64 - half_h) * scale;
+                // Safety: guarded by runtime `is_avx2_fma_available()` check above.
+                unsafe {
+                    eval_row_avx2(
+                        row,
+                        0,
+                        cx,
+                        half_w,
+                        scale,
+                        ci,
+                        kind,
+                        julia_cr,
+                        julia_ci,
+                        effective_max_iter,
+                        escape_sq,
+                        smooth,
+                    )
+                }
+            })
+            .reduce(RowCounters::default, RowCounters::merge);
+        (buf, rc)
+    };
     let compute_ms = t_compute_start.elapsed().as_secs_f64() * 1000.0;
 
     let t_color_start = Instant::now();
@@ -109,6 +156,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
         interior_pixels: counters.interior_pixels,
         cardioid_skipped: counters.cardioid_skipped,
         periodicity_skipped: counters.periodicity_skipped,
+        mariani_silver_skipped: counters.mariani_silver_skipped,
         timings: FrameTimings {
             compute_ms,
             color_ms,
@@ -131,6 +179,7 @@ fn render_avx2_rayon(req: &RenderRequest) -> RenderOutput {
 #[allow(clippy::too_many_arguments)]
 unsafe fn eval_row_avx2(
     row: &mut [f32],
+    x_offset: usize,
     cx: f64,
     half_w: f64,
     scale: f64,
@@ -165,7 +214,7 @@ unsafe fn eval_row_avx2(
 
     let mut x = 0usize;
     while x < simd_end {
-        let vx = _mm256_add_pd(_mm256_set1_pd(x as f64), v_lane_offsets);
+        let vx = _mm256_add_pd(_mm256_set1_pd((x_offset + x) as f64), v_lane_offsets);
         let v_cr = _mm256_fmadd_pd(_mm256_sub_pd(vx, v_half_w), v_scale, v_cx);
 
         let (mut zr, mut zi, c_re, c_im, mut active) = match kind {
@@ -322,7 +371,7 @@ unsafe fn eval_row_avx2(
 
     // Scalar tail for widths not divisible by 4.
     for (offset, out) in row[simd_end..].iter_mut().enumerate() {
-        let cr = cx + ((simd_end + offset) as f64 - half_w) * scale;
+        let cr = cx + ((x_offset + simd_end + offset) as f64 - half_w) * scale;
         *out = eval_pixel_scalar(
             cr,
             ci,

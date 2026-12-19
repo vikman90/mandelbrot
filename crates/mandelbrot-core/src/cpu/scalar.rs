@@ -1,7 +1,7 @@
 use rayon::prelude::*;
 use std::time::Instant;
 
-use crate::cpu::RowCounters;
+use crate::cpu::{mariani_silver, RowCounters};
 use crate::engine::{RenderOutput, RenderRequest};
 use crate::fractal::{in_cardioid_or_period2_bulb, smooth_escape_value, FractalKind};
 use crate::metrics::{FrameTimings, RenderStats};
@@ -116,14 +116,51 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
     let t_total_start = Instant::now();
     let t_compute_start = Instant::now();
 
-    let mut smooth_iters = vec![0.0f32; total_px];
-    let counters = if parallel {
-        smooth_iters
-            .par_chunks_mut(width)
-            .enumerate()
-            .map(|(y, row)| {
+    let (smooth_iters, counters) = if req.params.mariani_silver {
+        mariani_silver::render_mariani_silver(width, height, parallel, |x, y, rc| {
+            let cr = cx + (x as f64 - half_w) * scale;
+            let ci = cy + (y as f64 - half_h) * scale;
+            eval_pixel_scalar(
+                cr,
+                ci,
+                kind,
+                julia_cr,
+                julia_ci,
+                effective_max_iter,
+                escape_sq,
+                smooth,
+                rc,
+            )
+        })
+    } else {
+        let mut buf = vec![0.0f32; total_px];
+        let rc = if parallel {
+            buf.par_chunks_mut(width)
+                .enumerate()
+                .map(|(y, row)| {
+                    let ci = cy + (y as f64 - half_h) * scale;
+                    let mut rc = RowCounters::default();
+                    for (x, out) in row.iter_mut().enumerate() {
+                        let cr = cx + (x as f64 - half_w) * scale;
+                        *out = eval_pixel_scalar(
+                            cr,
+                            ci,
+                            kind,
+                            julia_cr,
+                            julia_ci,
+                            effective_max_iter,
+                            escape_sq,
+                            smooth,
+                            &mut rc,
+                        );
+                    }
+                    rc
+                })
+                .reduce(RowCounters::default, RowCounters::merge)
+        } else {
+            let mut rc = RowCounters::default();
+            for (y, row) in buf.chunks_mut(width).enumerate() {
                 let ci = cy + (y as f64 - half_h) * scale;
-                let mut rc = RowCounters::default();
                 for (x, out) in row.iter_mut().enumerate() {
                     let cr = cx + (x as f64 - half_w) * scale;
                     *out = eval_pixel_scalar(
@@ -138,29 +175,10 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
                         &mut rc,
                     );
                 }
-                rc
-            })
-            .reduce(RowCounters::default, RowCounters::merge)
-    } else {
-        let mut rc = RowCounters::default();
-        for (y, row) in smooth_iters.chunks_mut(width).enumerate() {
-            let ci = cy + (y as f64 - half_h) * scale;
-            for (x, out) in row.iter_mut().enumerate() {
-                let cr = cx + (x as f64 - half_w) * scale;
-                *out = eval_pixel_scalar(
-                    cr,
-                    ci,
-                    kind,
-                    julia_cr,
-                    julia_ci,
-                    effective_max_iter,
-                    escape_sq,
-                    smooth,
-                    &mut rc,
-                );
             }
-        }
-        rc
+            rc
+        };
+        (buf, rc)
     };
     let compute_ms = t_compute_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -193,6 +211,7 @@ pub(crate) fn render_scalar(req: &RenderRequest, parallel: bool) -> RenderOutput
         interior_pixels: counters.interior_pixels,
         cardioid_skipped: counters.cardioid_skipped,
         periodicity_skipped: counters.periodicity_skipped,
+        mariani_silver_skipped: counters.mariani_silver_skipped,
         timings: FrameTimings {
             compute_ms,
             color_ms,

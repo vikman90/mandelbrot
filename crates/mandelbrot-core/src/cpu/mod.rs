@@ -1,3 +1,4 @@
+pub mod mariani_silver;
 pub mod scalar;
 pub mod simd;
 
@@ -8,6 +9,7 @@ pub(crate) struct RowCounters {
     pub interior_pixels: u64,
     pub cardioid_skipped: u64,
     pub periodicity_skipped: u64,
+    pub mariani_silver_skipped: u64,
 }
 
 impl RowCounters {
@@ -18,6 +20,7 @@ impl RowCounters {
             interior_pixels: self.interior_pixels + other.interior_pixels,
             cardioid_skipped: self.cardioid_skipped + other.cardioid_skipped,
             periodicity_skipped: self.periodicity_skipped + other.periodicity_skipped,
+            mariani_silver_skipped: self.mariani_silver_skipped + other.mariani_silver_skipped,
         }
     }
 }

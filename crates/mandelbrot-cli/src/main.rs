@@ -55,8 +55,10 @@ enum Commands {
         julia_im: Option<f64>,
         #[arg(long)]
         max_iter: Option<u32>,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         adaptive: bool,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        mariani_silver: bool,
         #[arg(long)]
         palette: Option<PaletteId>,
         #[arg(long, default_value_t = 0.0)]
@@ -78,6 +80,8 @@ enum Commands {
         bookmark: String,
         #[arg(long, default_value_t = 512)]
         max_iter: u32,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        mariani_silver: bool,
         #[arg(long, default_value_t = 1)]
         warmup: usize,
         #[arg(long, default_value_t = 5)]
@@ -121,6 +125,7 @@ fn build_request_from_args(
     julia_im: Option<f64>,
     max_iter: Option<u32>,
     adaptive: bool,
+    mariani_silver: bool,
     palette: Option<PaletteId>,
     palette_offset: f32,
     palette_density: f32,
@@ -188,6 +193,7 @@ fn build_request_from_args(
         req.params.max_iterations = mi;
     }
     req.params.adaptive_iterations = adaptive;
+    req.params.mariani_silver = mariani_silver;
     if let Some(p) = palette {
         req.palette = p;
     }
@@ -235,6 +241,7 @@ fn run(cli: Cli) -> Result<(), String> {
             julia_im,
             max_iter,
             adaptive,
+            mariani_silver,
             palette,
             palette_offset,
             palette_density,
@@ -253,6 +260,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 julia_im,
                 max_iter,
                 adaptive,
+                mariani_silver,
                 palette,
                 palette_offset,
                 palette_density,
@@ -298,11 +306,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 s.giga_iters_per_sec(),
                 s.fps()
             );
-            if s.total_iterations > 0 {
+            if s.has_cpu_counters() {
                 println!(
-                    "  Early exits:        cardioid={:.1}%, periodicity={:.1}% (avg {:.1} iter/px)",
+                    "  Early exits:        cardioid={:.1}%, periodicity={:.1}%, mariani={:.1}% (avg {:.1} iter/px)",
                     s.cardioid_skip_pct(),
                     s.periodicity_skip_pct(),
+                    s.mariani_silver_skip_pct(),
                     s.avg_iterations
                 );
             }
@@ -313,6 +322,7 @@ fn run(cli: Cli) -> Result<(), String> {
             height,
             bookmark,
             max_iter,
+            mariani_silver,
             warmup,
             runs,
             gpu_backend,
@@ -327,6 +337,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 params: FractalParams {
                     max_iterations: max_iter,
                     adaptive_iterations: false,
+                    mariani_silver,
                     ..bm.to_params()
                 },
                 palette: bm.palette,
