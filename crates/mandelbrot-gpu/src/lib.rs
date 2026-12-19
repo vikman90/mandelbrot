@@ -1053,4 +1053,100 @@ mod tests {
         assert!(diff1 < 1.0, "two-pass pass1 diverged: {diff1:.2}");
         assert!(diff2 < 1.0, "two-pass pass2 diverged: {diff2:.2}");
     }
+
+    #[test]
+    fn gpu_df64_cardioid_boundary_matches_cpu_at_deep_zoom() {
+        let Ok(gpu) = GpuHeadlessEngine::new(GpuBackendPreference::Auto, GpuPrecisionMode::Df64)
+        else {
+            eprintln!("No GPU adapter available; skipping GPU df64 cardioid boundary test");
+            return;
+        };
+        let cpu = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+
+        // Zoom onto the period-2 bulb cusp where f32 cardioid checks would staircase.
+        let req_on = RenderRequest {
+            viewport: Viewport::new(-1.25, 0.0, 1e-9, 128, 72),
+            params: FractalParams {
+                kind: FractalKind::Mandelbrot,
+                max_iterations: 512,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                cardioid_check: true,
+                periodicity_check: true,
+                mariani_silver: false,
+                ..Default::default()
+            },
+            palette: PaletteId::UltraFractal,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let req_off = RenderRequest {
+            params: FractalParams {
+                cardioid_check: false,
+                ..req_on.params
+            },
+            ..req_on.clone()
+        };
+
+        let cpu_out = cpu.render(&req_on);
+        let gpu_on = gpu.render(&req_on);
+        let gpu_off = gpu.render(&req_off);
+
+        let diff_on_off = mean_abs_rgb_diff(&gpu_on.rgba, &gpu_off.rgba);
+        let diff_vs_cpu = mean_abs_rgb_diff(&cpu_out.rgba, &gpu_on.rgba);
+        eprintln!(
+            "df64 cardioid boundary diff: on_vs_off={diff_on_off:.2}, vs_cpu={diff_vs_cpu:.2}"
+        );
+        assert!(
+            diff_on_off < 1.0,
+            "df64 cardioid check introduced boundary artifacts: {diff_on_off:.2}"
+        );
+        assert!(
+            diff_vs_cpu < 8.0,
+            "df64 cardioid boundary diverged from CPU f64: {diff_vs_cpu:.2}"
+        );
+    }
+
+    #[test]
+    fn gpu_opt_flags_toggles_match_exact() {
+        let Ok(gpu) = GpuHeadlessEngine::new(GpuBackendPreference::Auto, GpuPrecisionMode::Auto)
+        else {
+            eprintln!("No GPU adapter available; skipping GPU opt_flags toggle test");
+            return;
+        };
+        let cpu = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+
+        for (mode, scale) in [
+            (GpuPrecisionMode::F32, 3.5 / 128.0),
+            (GpuPrecisionMode::Df64, 3.5 / 128.0),
+        ] {
+            for cardioid in [false, true] {
+                for periodicity in [false, true] {
+                    let req = RenderRequest {
+                        viewport: Viewport::new(-0.55, 0.0, scale, 128, 72),
+                        params: FractalParams {
+                            kind: FractalKind::Mandelbrot,
+                            max_iterations: 256,
+                            adaptive_iterations: false,
+                            smooth_coloring: true,
+                            cardioid_check: cardioid,
+                            periodicity_check: periodicity,
+                            mariani_silver: false,
+                            ..Default::default()
+                        },
+                        palette: PaletteId::UltraFractal,
+                        palette_offset: 0.0,
+                        palette_density: 1.0,
+                    };
+                    let cpu_out = cpu.render(&req);
+                    let gpu_out = gpu.render_with_precision(&req, mode);
+                    let diff = mean_abs_rgb_diff(&cpu_out.rgba, &gpu_out.rgba);
+                    assert!(
+                        diff < 8.0,
+                        "GPU {mode:?} (cardioid={cardioid}, periodicity={periodicity}) diverged: {diff:.2}"
+                    );
+                }
+            }
+        }
+    }
 }

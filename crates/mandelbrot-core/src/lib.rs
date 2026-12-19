@@ -556,4 +556,234 @@ mod tests {
         assert!(export_json(&rows).contains("megapixels_per_sec"));
         assert!(format_markdown_table(&rows).contains("| CPU Scalar 1T |"));
     }
+
+    #[test]
+    fn mariani_silver_matches_exact_cpu_on_all_fractals() {
+        let scalar = CpuEngine::new(CpuBackendKind::ScalarSingleThread);
+        let rayon = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+        let rabbit = find_bookmark("julia-rabbit").expect("julia-rabbit");
+
+        for kind in FractalKind::ALL {
+            let (vp, julia_c) = if kind == FractalKind::Julia {
+                (Viewport::new(0.0, 0.0, 2e-4, 131, 77), rabbit.julia_c)
+            } else {
+                (
+                    Viewport::default_for(kind, 131, 77),
+                    Complex64::new(0.0, 0.0),
+                )
+            };
+            let base = RenderRequest {
+                viewport: vp,
+                params: FractalParams {
+                    kind,
+                    julia_c,
+                    max_iterations: 256,
+                    adaptive_iterations: false,
+                    smooth_coloring: true,
+                    cardioid_check: false,
+                    periodicity_check: true,
+                    mariani_silver: false,
+                    escape_radius: 16.0,
+                },
+                palette: PaletteId::UltraFractal,
+                palette_offset: 0.0,
+                palette_density: 1.0,
+            };
+            let ms_req = RenderRequest {
+                params: FractalParams {
+                    mariani_silver: true,
+                    ..base.params
+                },
+                ..base.clone()
+            };
+
+            let exact = scalar.render(&base);
+            let ms_s = scalar.render(&ms_req);
+            let ms_r = rayon.render(&ms_req);
+
+            assert_eq!(
+                ms_s.rgba, ms_r.rgba,
+                "Scalar and Rayon Mariani-Silver differed on {kind}"
+            );
+            assert_eq!(
+                ms_s.rgba, exact.rgba,
+                "Mariani-Silver output differed from exact render on {kind}"
+            );
+            assert_eq!(exact.stats.mariani_silver_skipped, 0);
+            if kind != FractalKind::BurningShip {
+                assert!(
+                    ms_s.stats.mariani_silver_skipped > 0,
+                    "expected Mariani-Silver to skip interior pixels on {kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mariani_silver_skips_interior_in_perturbation_engine() {
+        let req_off = RenderRequest {
+            viewport: Viewport::new(-0.2, 0.0, 1e-3, 128, 96),
+            params: FractalParams {
+                kind: FractalKind::Mandelbrot,
+                max_iterations: 256,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                cardioid_check: false,
+                periodicity_check: true,
+                mariani_silver: false,
+                ..Default::default()
+            },
+            palette: PaletteId::Inferno,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let req_on = RenderRequest {
+            params: FractalParams {
+                mariani_silver: true,
+                ..req_off.params
+            },
+            ..req_off.clone()
+        };
+
+        let pert = PerturbationEngine::new();
+        let out_off = pert.render(&req_off);
+        let out_on = pert.render(&req_on);
+
+        assert_eq!(out_off.rgba, out_on.rgba);
+        assert_eq!(out_off.stats.mariani_silver_skipped, 0);
+        assert!(
+            out_on.stats.mariani_silver_skipped > out_on.stats.pixels() / 2,
+            "expected >50% Mariani-Silver skip in interior, got {}/{}",
+            out_on.stats.mariani_silver_skipped,
+            out_on.stats.pixels()
+        );
+    }
+
+    #[test]
+    fn cardioid_check_toggle_controls_skipping_and_matches_exact() {
+        let base_on = RenderRequest {
+            viewport: Viewport::default_for(FractalKind::Mandelbrot, 160, 90),
+            params: FractalParams {
+                kind: FractalKind::Mandelbrot,
+                max_iterations: 256,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                cardioid_check: true,
+                periodicity_check: true,
+                mariani_silver: false,
+                ..Default::default()
+            },
+            palette: PaletteId::UltraFractal,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let base_off = RenderRequest {
+            params: FractalParams {
+                cardioid_check: false,
+                ..base_on.params
+            },
+            ..base_on.clone()
+        };
+
+        let engines: Vec<Box<dyn FractalEngine>> = vec![
+            Box::new(CpuEngine::new(CpuBackendKind::ScalarSingleThread)),
+            Box::new(CpuEngine::new(CpuBackendKind::RayonMultiThread)),
+            Box::new(CpuEngine::new(CpuBackendKind::SimdAvx2Rayon)),
+            Box::new(PerturbationEngine::new()),
+        ];
+        for engine in engines {
+            let on = engine.render(&base_on);
+            let off = engine.render(&base_off);
+            assert_eq!(
+                on.rgba,
+                off.rgba,
+                "cardioid toggle changed output on {}",
+                engine.name()
+            );
+            assert_eq!(
+                off.stats.cardioid_skipped,
+                0,
+                "expected 0 cardioid skips when disabled on {}",
+                engine.name()
+            );
+            assert!(
+                on.stats.cardioid_skipped > on.stats.pixels() / 10,
+                "expected >10% cardioid skip on {}, got {}/{}",
+                engine.name(),
+                on.stats.cardioid_skipped,
+                on.stats.pixels()
+            );
+        }
+    }
+
+    #[test]
+    fn cardioid_safe_margin_has_zero_false_positives() {
+        let probes = [
+            (-0.75, 0.0),
+            (0.25, 0.0),
+            (-1.25, 0.0),
+            (-0.5, 0.0),
+            (-1.0, 0.0),
+        ];
+        for (cr, ci) in probes {
+            for dy in -5..=5 {
+                for dx in -5..=5 {
+                    let x = cr + dx as f64 * 1e-6;
+                    let y = ci + dy as f64 * 1e-6;
+                    if fractal::in_cardioid_or_period2_bulb_safe(x, y, 1e-11) {
+                        assert!(
+                            naive_mandelbrot_interior(x, y, 1000),
+                            "false positive safe cardioid/bulb hit at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn periodicity_check_toggle_controls_brent_skipping() {
+        let rabbit = find_bookmark("julia-rabbit").expect("julia-rabbit");
+        let req_on = RenderRequest {
+            viewport: Viewport::new(0.0, 0.0, 2e-4, 128, 72),
+            params: FractalParams {
+                kind: FractalKind::Julia,
+                julia_c: rabbit.julia_c,
+                max_iterations: 1500,
+                adaptive_iterations: false,
+                smooth_coloring: true,
+                cardioid_check: true,
+                periodicity_check: true,
+                mariani_silver: false,
+                escape_radius: 16.0,
+            },
+            palette: rabbit.palette,
+            palette_offset: 0.0,
+            palette_density: 1.0,
+        };
+        let req_off = RenderRequest {
+            params: FractalParams {
+                periodicity_check: false,
+                ..req_on.params
+            },
+            ..req_on.clone()
+        };
+
+        let engine = CpuEngine::new(CpuBackendKind::RayonMultiThread);
+        let on = engine.render(&req_on);
+        let off = engine.render(&req_off);
+
+        assert_eq!(off.stats.periodicity_skipped, 0);
+        assert!(on.stats.periodicity_skipped > on.stats.pixels() / 2);
+        assert!(on.stats.avg_iterations < off.stats.avg_iterations * 0.25);
+
+        let si_on = on.smooth_iters.as_ref().unwrap();
+        let si_off = off.smooth_iters.as_ref().unwrap();
+        let mismatches = si_on
+            .iter()
+            .zip(si_off.iter())
+            .filter(|(&a, &b)| (a < 0.0) != (b < 0.0))
+            .count();
+        assert_eq!(mismatches, 0);
+    }
 }

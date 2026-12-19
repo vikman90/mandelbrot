@@ -1711,3 +1711,74 @@ impl eframe::App for MandelbrotApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(backend: &str, device_type: &str) -> GpuAdapterInfo {
+        GpuAdapterInfo {
+            name: "Test GPU".to_string(),
+            backend: backend.to_string(),
+            device_type: device_type.to_string(),
+            supports_timestamps: false,
+        }
+    }
+
+    #[test]
+    fn smart_auto_prefers_df64_on_macos_metal() {
+        let metal_igpu = adapter("Metal", "IntegratedGpu");
+        let shallow =
+            resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-3, Some(&metal_igpu));
+        assert!(shallow.0);
+        assert_eq!(shallow.1, GpuPrecisionMode::Df64);
+
+        let mid_deep =
+            resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-9, Some(&metal_igpu));
+        assert!(mid_deep.0);
+        assert_eq!(mid_deep.1, GpuPrecisionMode::Df64);
+
+        let deep = resolve_backend_choice(ActiveBackend::SmartAuto, true, 1e-15, Some(&metal_igpu));
+        assert!(!deep.0);
+        assert_eq!(deep.2, CpuEngineChoice::Perturbation);
+    }
+
+    #[test]
+    fn smart_auto_non_metal_keeps_tiered_selection() {
+        let vk_dgpu = adapter("Vulkan", "DiscreteGpu");
+        let vk_igpu = adapter("Vulkan", "IntegratedGpu");
+
+        let dgpu_shallow =
+            resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-3, Some(&vk_dgpu));
+        assert_eq!(
+            (dgpu_shallow.0, dgpu_shallow.1),
+            (true, GpuPrecisionMode::F32)
+        );
+
+        let dgpu_mid =
+            resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-9, Some(&vk_dgpu));
+        assert_eq!((dgpu_mid.0, dgpu_mid.1), (true, GpuPrecisionMode::Df64));
+
+        let igpu_shallow =
+            resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-3, Some(&vk_igpu));
+        assert_eq!(
+            (igpu_shallow.0, igpu_shallow.1),
+            (true, GpuPrecisionMode::F32)
+        );
+
+        let igpu_mid =
+            resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-9, Some(&vk_igpu));
+        assert!(!igpu_mid.0);
+        assert_eq!(
+            igpu_mid.2,
+            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon)
+        );
+
+        let no_gpu = resolve_backend_choice(ActiveBackend::SmartAuto, false, 1e-3, None);
+        assert!(!no_gpu.0);
+        assert_eq!(
+            no_gpu.2,
+            CpuEngineChoice::Standard(CpuBackendKind::SimdAvx2Rayon)
+        );
+    }
+}

@@ -129,4 +129,19 @@ mod tests {
         let reconstructed = hi as f64 + lo as f64;
         assert!((val - reconstructed).abs() < 1e-13);
     }
+
+    #[test]
+    fn opt_flags_encode_cardioid_and_periodicity() {
+        let lut = mandelbrot_core::PaletteId::UltraFractal.build_lut();
+        for cardioid in [false, true] {
+            for periodicity in [false, true] {
+                let mut req = RenderRequest::default();
+                req.params.cardioid_check = cardioid;
+                req.params.periodicity_check = periodicity;
+                let u = FractalUniforms::from_request(&req, &lut, false);
+                assert_eq!((u.opt_flags & OPT_CARDIOID_CHECK) != 0, cardioid);
+                assert_eq!((u.opt_flags & OPT_PERIODICITY_CHECK) != 0, periodicity);
+            }
+        }
+    }
 }
